@@ -105,8 +105,8 @@ FLUX_SIZES = {
     "أفقي": [1536, 1024],
 }
 FLUX_MODES = ["سريع", "متوازن", "جودة عالية"]
-FLUX_UPSCALES = ["بدون", "تكبير سريع", "تكبير ذكي مضاعف", "تكبير فائق"]
-ENHANCE_MODES = ["تحسين ذكي مضاعف", "تحسين فائق رباعي", "تحسين الحدة دون تكبير"]
+FLUX_UPSCALES = ["بدون", "1.5× (سريع)", "2× (ذكي)", "4× (فائق)"]
+ENHANCE_MODES = ["2× (تحسين ذكي)", "4× (تحسين فائق)", "1× (تحسين الحدة)"]
 
 FLUX_DEFAULT_NEGATIVE = (
     "extra legs, three legs, extra arms, three arms, extra hands, extra fingers, missing fingers, "
@@ -2015,30 +2015,31 @@ def _resolve_seed(seed):
 
 
 def _apply_flux_upscale(wf, src_ref, upscale_mode, has_upscaler):
-    if upscale_mode == "تكبير سريع":
+    if upscale_mode in ("1.5× (سريع)", "تكبير سريع"):
         wf["up1"] = {"class_type": "ImageScaleBy", "inputs": {
             "image": src_ref, "upscale_method": "lanczos", "scale_by": 1.5,
         }}
         wf[N_IMG_SAVE]["inputs"]["images"] = ["up1", 0]
-        return "تكبير سريع"
-    if upscale_mode in ("تكبير ذكي مضاعف", "تكبير فائق"):
+        return "1.5× (سريع)"
+    if upscale_mode in ("2× (ذكي)", "4× (فائق)", "تكبير ذكي مضاعف", "تكبير فائق"):
+        is_2x = upscale_mode in ("2× (ذكي)", "تكبير ذكي مضاعف")
         if has_upscaler:
             wf["up1"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": UPSCALE_MODEL_NAME}}
             wf["up2"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["up1", 0], "image": src_ref}}
-            if upscale_mode == "تكبير ذكي مضاعف":
+            if is_2x:
                 wf["up3"] = {"class_type": "ImageScaleBy", "inputs": {
                     "image": ["up2", 0], "upscale_method": "lanczos", "scale_by": 0.5,
                 }}
                 wf[N_IMG_SAVE]["inputs"]["images"] = ["up3", 0]
-                return "تكبير ذكي مضاعف"
+                return "2× (ذكي)"
             wf[N_IMG_SAVE]["inputs"]["images"] = ["up2", 0]
-            return "تكبير فائق"
-        scale = 2.0 if upscale_mode == "تكبير ذكي مضاعف" else 3.0
+            return "4× (فائق)"
+        scale = 2.0 if is_2x else 3.0
         wf["up1"] = {"class_type": "ImageScaleBy", "inputs": {
             "image": src_ref, "upscale_method": "lanczos", "scale_by": scale,
         }}
         wf[N_IMG_SAVE]["inputs"]["images"] = ["up1", 0]
-        return f"تكبير {scale:g}×"
+        return f"{scale:g}×"
     return "بدون"
 
 
@@ -2250,10 +2251,10 @@ def build_enhance_graph(cfg, ref_item, req):
         raise ValueError("أضف صورة من المكتبة لتحسينها")
     with Image.open(media_path(ref_item)) as im:
         iw, ih = ImageOps.exif_transpose(im).size
-    scale_mode = str(req.get("scale_mode") or "تحسين ذكي مضاعف")
-    if scale_mode == "تحسين فائق رباعي":
+    scale_mode = str(req.get("scale_mode") or "2× (تحسين ذكي)")
+    if scale_mode in ("4× (تحسين فائق)", "تحسين فائق رباعي"):
         mult = 4
-    elif scale_mode == "تحسين ذكي مضاعف":
+    elif scale_mode in ("2× (تحسين ذكي)", "تحسين ذكي مضاعف"):
         mult = 2
     else:
         mult = 1
@@ -2399,7 +2400,7 @@ def upscale_job(cfg, job_id):
         "engine": "upscale", "task": "Upscale",
         "prompt": "رفع الدقة ×2", "final_prompt": "رفع الدقة ×2",
         "seed": -1, "width": iw * 2, "height": ih * 2, "steps": 0,
-        "model_label": label, "upscale": "تكبير ذكي مضاعف",
+        "model_label": label, "upscale": "2× (ذكي)",
         "face_lock": False, "ref_asset_id": job.get("ref_asset_id"),
         "tray": job.get("tray", []), "refs": [],
     }

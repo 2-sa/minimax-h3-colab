@@ -43,7 +43,7 @@ const state = {
   top: "image", videoMode: "ref", mode: "image",
   imgEngine: "flux", fluxSub: "new", fluxSize: "نفس أبعاد الصورة", fluxQuality: "سريع",
   fluxSubSettings: {},
-  enhanceMode: "تحسين ذكي مضاعف",
+  enhanceMode: "2× (تحسين ذكي)",
   first: null, last: null,
   aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1.3K",
   config: null, rewriteSig: null, busy: false, jobs: [], seenStatus: {},
