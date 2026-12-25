@@ -2142,16 +2142,16 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
 
     steps_ov = int(req.get("steps_ov") or 0)
     cfg_ov = float(req.get("cfg_ov") or 0.0)
-    steps = max(1, min(50, steps_ov)) if steps_ov > 0 else (28 if is_hq else (8 if is_balanced else 6))
-    cfg_val = max(0.5, min(12.0, cfg_ov)) if cfg_ov > 0 else (4.5 if is_hq else 1.0)
+    steps = max(1, min(50, steps_ov)) if steps_ov > 0 else (20 if is_hq else 4)
+    cfg_val = max(0.5, min(12.0, cfg_ov)) if cfg_ov > 0 else (5.0 if is_hq else 1.0)
     guidance_val = max(0.5, min(5.0, float(req.get("guidance", 1.0) or 1.0)))
     batch = max(1, min(4, int(req.get("batch_size", 1) or 1)))
     sampler = str(req.get("sampler") or "euler")
     if sampler not in ("euler", "euler_ancestral", "dpmpp_2m"):
         sampler = "euler"
-    scheduler = str(req.get("scheduler") or "تلقائي")
-    if scheduler not in ("simple", "beta", "sgm_uniform", "normal"):
-        scheduler = "beta" if is_hq else "simple"
+    scheduler = str(req.get("scheduler") or "flux2")
+    if scheduler not in ("flux2", "simple", "beta", "sgm_uniform", "normal"):
+        scheduler = "flux2"
 
     auto_enhance = bool(req.get("auto_enhance", True))
     final_prompt = prompt
@@ -2169,21 +2169,6 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
         "5": {"class_type": "FluxGuidance", "inputs": {"conditioning": ["4", 0], "guidance": guidance_val}},
         "6": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": w, "height": h, "batch_size": batch}},
         "14": {"class_type": "CLIPTextEncode", "inputs": {"text": neg_text, "clip": ["2", 0]}},
-        N_IMG_SAMPLER: {
-            "class_type": "KSampler",
-            "inputs": {
-                "model": ["1", 0],
-                "positive": ["5", 0],
-                "negative": ["14", 0] if is_hq else ["4", 0],
-                "latent_image": ["6", 0],
-                "seed": used_seed,
-                "steps": steps,
-                "cfg": cfg_val,
-                "sampler_name": sampler,
-                "scheduler": scheduler,
-                "denoise": 1.0,
-            },
-        },
         "10": {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["3", 0]}},
         N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["10", 0], "filename_prefix": "H3Toybox/flux"}},
     }
@@ -2204,14 +2189,14 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
             "model": model_ref, "lora_name": extra_lora, "strength_model": extra_lora_str,
         }}
         model_ref = ["23", 0]
-    wf[N_IMG_SAMPLER]["inputs"]["model"] = model_ref
 
+    positive_ref = ["5", 0]
     if ref_item:
         wf["7"] = {"class_type": "LoadImage", "inputs": {"image": ref_item["comfy_name"]}}
         wf["8"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["3", 0]}}
         wf["12"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["5", 0], "latent": ["8", 0]}}
         if preserve_pose:
-            wf[N_IMG_SAMPLER]["inputs"]["positive"] = ["12", 0]
+            positive_ref = ["12", 0]
         else:
             wf["18"] = {"class_type": "ConditioningSetTimestepRange", "inputs": {
                 "conditioning": ["5", 0], "start": 0.0, "end": 0.25,
@@ -2222,7 +2207,28 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
             wf["20"] = {"class_type": "ConditioningCombine", "inputs": {
                 "conditioning_1": ["18", 0], "conditioning_2": ["19", 0],
             }}
-            wf[N_IMG_SAMPLER]["inputs"]["positive"] = ["20", 0]
+            positive_ref = ["20", 0]
+
+    # أخذ عينات مخصص على طريقة قوالب Klein الرسمية: euler + Flux2Scheduler
+    # (مجدول واعٍ بالأبعاد). اختيار مجدول آخر يستخدم BasicScheduler بنفس البنية.
+    if scheduler == "flux2":
+        wf["32"] = {"class_type": "Flux2Scheduler", "inputs": {
+            "steps": steps, "width": w, "height": h,
+        }}
+    else:
+        wf["32"] = {"class_type": "BasicScheduler", "inputs": {
+            "model": model_ref, "scheduler": scheduler, "steps": steps, "denoise": 1.0,
+        }}
+    wf["30"] = {"class_type": "RandomNoise", "inputs": {"noise_seed": used_seed}}
+    wf["31"] = {"class_type": "KSamplerSelect", "inputs": {"sampler_name": sampler}}
+    wf["33"] = {"class_type": "CFGGuider", "inputs": {
+        "model": model_ref, "positive": positive_ref,
+        "negative": ["14", 0] if is_hq else ["4", 0], "cfg": cfg_val,
+    }}
+    wf[N_IMG_SAMPLER] = {"class_type": "SamplerCustomAdvanced", "inputs": {
+        "noise": ["30", 0], "guider": ["33", 0], "sampler": ["31", 0],
+        "sigmas": ["32", 0], "latent_image": ["6", 0],
+    }}
 
     upscale_mode = str(req.get("upscale") or "بدون")
     has_upscaler = (models_dir(cfg, "upscale_models") / UPSCALE_MODEL_NAME).is_file()
@@ -2284,12 +2290,12 @@ def build_enhance_graph(cfg, ref_item, req):
         wf["8"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["22", 0], "vae": ["3", 0]}}
         wf[N_IMG_SAMPLER] = {"class_type": "KSampler", "inputs": {
             "model": ["1", 0], "positive": ["5", 0], "negative": ["4", 0],
-            "latent_image": ["8", 0], "seed": used_seed, "steps": 6, "cfg": 1.0,
+            "latent_image": ["8", 0], "seed": used_seed, "steps": 4, "cfg": 1.0,
             "sampler_name": "euler", "scheduler": "simple", "denoise": denoise,
         }}
         wf["10"] = {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["3", 0]}}
         src_img = ["10", 0]
-        bw, bh, steps = rw, rh, 6
+        bw, bh, steps = rw, rh, 4
         model_label = "Klein 9B + UltraSharp" if has_upscaler else "Klein 9B"
     else:
         src_img = ["7", 0]

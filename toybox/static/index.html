@@ -162,7 +162,7 @@
         <summary>إعدادات الجودة والتشريح المتقدمة</summary>
         <div class="adv-body">
           <div class="grid3">
-            <label class="field"><span class="field-label">الخطوات</span><input id="fluxSteps" type="number" dir="ltr" min="1" max="50" value="6"></label>
+            <label class="field"><span class="field-label">الخطوات</span><input id="fluxSteps" type="number" dir="ltr" min="1" max="50" value="4"></label>
             <label class="field"><span class="field-label">قوة الالتزام (<bdi>CFG</bdi>)</span><input id="fluxCfg" type="number" dir="ltr" min="0" max="12" step="0.5" value="1.0"></label>
             <label class="field"><span class="field-label">درجة التوجيه</span><input id="fluxGuidance" type="number" dir="ltr" min="0.5" max="5" step="0.1" value="1.0"></label>
           </div>
@@ -170,7 +170,7 @@
             <label class="field"><span class="field-label">عدد الصور</span><input id="fluxBatch" type="number" dir="ltr" min="1" max="4" value="1"></label>
             <label class="field"><span class="field-label">المُعيّن</span><select id="fluxSampler" dir="ltr"><option value="euler">euler</option><option value="euler_ancestral">euler_ancestral</option><option value="dpmpp_2m">dpmpp_2m</option></select>
             </label>
-            <label class="field"><span class="field-label">المجدول</span><select id="fluxScheduler" dir="ltr"><option value="تلقائي">تلقائي</option><option value="simple" selected>simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option><option value="normal">normal</option></select>
+            <label class="field"><span class="field-label">المجدول</span><select id="fluxScheduler" dir="ltr"><option value="flux2" selected>Flux2Scheduler (رسمي)</option><option value="تلقائي">تلقائي</option><option value="simple">simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option><option value="normal">normal</option></select>
             </label>
           </div>
           <div class="grid3">
@@ -186,7 +186,7 @@
           <label class="switch"><input id="fluxAutoEnhance" type="checkbox" checked><span></span> تعزيز الواقعية والتشريح تلقائيًا</label>
           <label class="field"><span class="field-label">الوصف السلبي</span><textarea id="fluxNeg" rows="2" dir="ltr" spellcheck="false"></textarea>
           </label>
-          <p class="hint">تلقائيًا: 6 خطوات للسريع، و8 للمتوازن، و28 خطوةً للجودة العالية.</p>
+          <p class="hint">تلقائيًا حسب توصية Klein 9B: السريع والمتوازن 4 خطوات وCFG 1 (المتوازن بالنموذج المقطّر الكامل)، والجودة العالية Base بـ20 خطوة وCFG 5. المُعيّن euler والمجدول Flux2Scheduler الرسمي.</p>
         </div>
       </details>
     </div>

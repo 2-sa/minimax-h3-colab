@@ -993,10 +993,13 @@ function populateFluxControls() {
   $("#dlType").innerHTML = (state.config.model_types || []).map(t => `<option value="${esc(t.id)}">${esc(t.title)}</option>`).join("");
 }
 
+// إعدادات Klein 9B الموصى بها: المقطّر 4 خطوات/CFG 1، وBase ‏20 خطوة/CFG 5،
+  // والمُعيّن euler مع مجدول Flux2Scheduler الرسمي. «متوازن» = المقطّر الكامل
+  // (بدون نموذج KV السريع) بنفس أرقام التقطير.
 const FLUX_PRESETS = {
-  "سريع": { steps: 6, cfg: 1.0, guidance: 1.0, sampler: "euler", scheduler: "simple" },
-  "متوازن": { steps: 8, cfg: 1.0, guidance: 1.0, sampler: "euler", scheduler: "simple" },
-  "جودة عالية": { steps: 28, cfg: 4.5, guidance: 1.0, sampler: "euler", scheduler: "beta" },
+  "سريع": { steps: 4, cfg: 1.0, guidance: 1.0, sampler: "euler", scheduler: "flux2" },
+  "متوازن": { steps: 4, cfg: 1.0, guidance: 1.0, sampler: "euler", scheduler: "flux2" },
+  "جودة عالية": { steps: 20, cfg: 5.0, guidance: 1.0, sampler: "euler", scheduler: "flux2" },
 };
 
 function applyFluxPreset(mode) {
@@ -1071,7 +1074,7 @@ function restoreFluxSubSettings(sub) {
   $("#fluxGuidance").value = s.guidance ?? 1.0;
   $("#fluxBatch").value = s.batch ?? 1;
   $("#fluxSampler").value = s.sampler || "euler";
-  $("#fluxScheduler").value = s.scheduler || "simple";
+  $("#fluxScheduler").value = s.scheduler || "flux2";
   const realVal = Number(s.realistic_lora ?? 0);
   $("#fluxRealLora").value = realVal;
   $("#fluxRealVal").textContent = realVal.toFixed(1);
