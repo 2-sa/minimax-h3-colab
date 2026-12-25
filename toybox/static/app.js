@@ -24,7 +24,7 @@ const PLACEHOLDER = {
 const TASK_NAME = {
   Ref2VA: "مرجع", T2VA: "نص فقط", I2VA: "إطار بداية", FL2VA: "إطاران", L2VA: "إطار نهاية",
   T2I: "توليد صورة", Edit: "تعديل صورة",
-  "FLUX-New": "صورة جديدة", "FLUX-Edit": "تغيير الملابس", "FLUX-Free": "وصف حر",
+  "FLUX-New": "صورة جديدة", "FLUX-Edit": "تغيير الملابس", "FLUX-Nude": "بدون ملابس", "FLUX-Free": "وصف حر",
   Enhance: "تحسين صورة", Upscale: "رفع دقة",
 };
 
@@ -343,6 +343,7 @@ function syncFluxSubMode() {
   const s = state.fluxSub;
   $("#fluxNewBox").hidden = s !== "new";
   $("#fluxEditBox").hidden = s !== "edit";
+  $("#fluxNudeBox").hidden = s !== "nude";
   $("#fluxPreserveWrap").hidden = s !== "custom";
   $("#fluxFaceLockWrap").hidden = s === "new";
   $("#fluxDescLabel").textContent = s === "custom" ? "الوصف الكامل" : "وصف إضافي";
@@ -518,7 +519,7 @@ function requestBody() {
       submode: sub,
       ref_id: imgItem?.id || null,
       pose: resolvePresetValue(flux.poses, $("#fluxPose").value),
-      outfit: sub === "edit" ? $("#fluxEditOutfit").value.trim() : resolvePresetValue(flux.outfits, $("#fluxOutfitPreset").value),
+      outfit: sub === "edit" ? $("#fluxEditOutfit").value.trim() : sub === "nude" ? "بدون ملابس" : resolvePresetValue(flux.outfits, $("#fluxOutfitPreset").value),
       place: resolvePresetValue(flux.places, $("#fluxPlace").value),
       desc: sub === "custom" ? "" : $("#fluxDesc").value.trim(),
       prompt: sub === "custom" ? $("#fluxDesc").value.trim() : "",
@@ -537,6 +538,7 @@ function requestBody() {
       realistic_lora: +$("#fluxRealLora").value,
       extra_lora: $("#fluxExtraLora").value,
       extra_lora_str: +$("#fluxExtraStr").value,
+      nsfw_lora_str: 0.8,
       auto_enhance: $("#fluxAutoEnhance").checked,
       neg_prompt: $("#fluxNeg").value.trim(),
     };
@@ -589,6 +591,7 @@ function validate() {
   }
   if (body.mode === "image" && body.engine === "flux") {
     if (body.submode === "edit" && !body.ref_id) throw new Error("أضف صورة مرجعية لتغيير الملابس");
+    if (body.submode === "nude" && !body.ref_id) throw new Error("أضف صورة مرجعية لقسم بدون ملابس");
     if (body.submode === "edit" && !body.outfit) throw new Error("أدخل وصف الملابس الجديدة");
     if (body.submode === "custom" && !body.prompt) throw new Error("اكتب الوصف المطلوب أولًا");
     return body;

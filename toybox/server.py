@@ -1,7 +1,7 @@
 """Toybox العربي — واجهة ويب موحّدة وآمنة فوق ComfyUI لنماذج FLUX.2 Klein 9B وMiniMax H3.
 
 الأوضاع
-  image   صور: محرك FLUX.2 Klein 9B (صورة جديدة / تغيير الملابس / وصف حر)
+  image   صور: محرك FLUX.2 Klein 9B (صورة جديدة / تغيير الملابس / بدون ملابس / وصف حر)
           أو محرك P-H3-Image (توليد وتعديل بمرجع متعدد حتى 8 صور)
   enhance تحسين صورة: رفع الدقة عبر 4x-UltraSharp مع خيار صقل التفاصيل وتثبيت الوجه
   video   فيديو MiniMax H3: مرجع (Ref2VA) / إطار أول وأخير / نص فقط / تمديد فيديو
@@ -148,6 +148,30 @@ FLUX_BASE_MODEL = "flux-2-klein-base-9b-fp8.safetensors"
 FLUX_CLIP_MODEL = "qwen_3_8b_fp8mixed.safetensors"
 FLUX_VAE_MODEL = "flux2-vae.safetensors"
 FLUX_REALISTIC_LORA = "Flux2 Klein 9B Realistic Detail LoRA.safetensors"
+FLUX_NSFW_LORA = "Flux Klein - NSFW v2.safetensors"
+FLUX_NSFW_LORA_DEFAULT_STR = 0.8
+# كلمات تدل على لبس مكشوف/عري: عند وجودها في طلب تغيير الملابس تُفعَّل LoRA تلقائيًا
+FLUX_REVEALING_KEYWORDS = (
+    "بدون ملابس", "بدون لبس", "عارية", "عاريه", "عري", "مكشوف", "مكشوفة", "قصير", "قصيرة",
+    "بستيان", "ستيان", "هاف", "بيكيني", "شفاف", "شفافة", "دانتيل", "ملابس داخلية",
+    "ملابس نوم خفيفة", "فستان قصير", "تنورة قصيرة", "شورت قصير", "كروب", "مفتوح الصدر",
+    "nude", "naked", "topless", "bare skin", "no clothes", "without clothes", "undress",
+    "bikini", "bra", "underwear", "lingerie", "sheer", "transparent", "see-through",
+    "revealing", "low-cut", "low cut", "cleavage", "mini dress", "mini skirt", "short dress",
+    "short skirt", "short shorts", "crop top",
+)
+FLUX_NUDE_PHRASES = ("بدون ملابس", "بدون لبس", "عارية", "عاريه", "nude", "naked", "topless",
+                     "no clothes", "without clothes", "undress")
+
+
+def _flux_wants_nsfw_lora(text):
+    t = str(text or "").lower()
+    return any(k in t for k in FLUX_REVEALING_KEYWORDS)
+
+
+def _flux_is_nude_request(text):
+    t = str(text or "").lower()
+    return any(k in t for k in FLUX_NUDE_PHRASES)
 UPSCALE_MODEL_NAME = "4x-UltraSharp.pth"
 
 DEFAULT_CONFIG = {
@@ -684,6 +708,7 @@ def installed_models_info(cfg):
         "flux_base": (diff / FLUX_BASE_MODEL).is_file(),
         "flux_kv": (diff / FLUX_KV_MODEL).is_file(),
         "realistic_lora": (loras / FLUX_REALISTIC_LORA).is_file(),
+        "nsfw_lora": (loras / FLUX_NSFW_LORA).is_file(),
         "upscaler": (up / UPSCALE_MODEL_NAME).is_file(),
         "ph3": (
             (loras / ph3_files["lora"]).is_file()
@@ -2027,7 +2052,7 @@ def _flux_subject_phrase(has_ref):
 
 def build_flux_klein_graph(cfg, req, ref_item=None):
     submode = req.get("submode") or "new"
-    if submode not in ("new", "edit", "custom"):
+    if submode not in ("new", "edit", "nude", "custom"):
         raise ValueError("وضع FLUX غير معروف")
 
     if submode == "new":
@@ -2036,6 +2061,7 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
         place = str(req.get("place") or FLUX_PLACES[0]["value"]).strip()
         extra = str(req.get("desc") or "").strip()
         prompt = f"Realistic natural phone photo of {_flux_subject_phrase(bool(ref_item))}. {pose}, wearing {outfit}, {place}. {extra}".strip()
+        lora_probe = f"{outfit} {extra}"
         preserve_pose = False
         face_lock = bool(req.get("face_lock", False) and ref_item)
     elif submode == "edit":
@@ -2045,14 +2071,30 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
         if not outfit:
             raise ValueError("أدخل وصف الملابس الجديدة")
         extra = str(req.get("desc") or "").strip()
+        lora_probe = f"{outfit} {extra}"
+        if _flux_is_nude_request(outfit):
+            outfit = "nothing at all, fully bare skin, no top, no bra, no underwear"
         prompt = (
             f"Edit this photo of {_flux_subject_phrase(True)}: keep face, pose, lighting and background exactly. "
             f"Change only the outfit to {outfit}. Photorealistic, natural light. {extra}"
         ).strip()
         preserve_pose = True
         face_lock = bool(req.get("face_lock", True))
+    elif submode == "nude":
+        if not ref_item:
+            raise ValueError("أضف صورة مرجعية لقسم بدون ملابس")
+        extra = str(req.get("desc") or "").strip()
+        lora_probe = "بدون ملابس"
+        prompt = (
+            f"Edit this exact photo of {_flux_subject_phrase(True)}: keep her face, pose, background, "
+            f"lighting and camera angle exactly the same. Remove all her clothes completely, fully nude, "
+            f"bare skin, no top, no bra, no underwear. Photorealistic, natural light. {extra}"
+        ).strip()
+        preserve_pose = True
+        face_lock = bool(req.get("face_lock", True))
     else:
         prompt = str(req.get("prompt") or "").strip()
+        lora_probe = prompt
         if not prompt:
             raise ValueError("اكتب الوصف المطلوب أولًا")
         preserve_pose = bool(req.get("preserve_pose", False))
@@ -2073,11 +2115,21 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
     has_realistic = realistic_lora > 0 and (models_dir(cfg, "loras") / FLUX_REALISTIC_LORA).is_file()
 
     installed_loras = set(list_lora_files(cfg))
-    if extra_lora and extra_lora != "بدون" and extra_lora in installed_loras and extra_lora_str > 0:
+    # LoRA بدون ملابس تُفعَّل تلقائيًا: دائمًا في قسم «بدون ملابس»، وفي تغيير الملابس
+    # عند أي وصف مكشوف/عري (لا يشترط كتابة «بدون ملابس» حرفيًا).
+    wants_nsfw = submode == "nude" or _flux_wants_nsfw_lora(lora_probe)
+    nsfw_lora_str = max(0.0, min(1.5, float(req.get("nsfw_lora_str", FLUX_NSFW_LORA_DEFAULT_STR) or 0.0)))
+    if nsfw_lora_str <= 0:
+        nsfw_lora_str = FLUX_NSFW_LORA_DEFAULT_STR
+    has_nsfw = wants_nsfw and FLUX_NSFW_LORA in installed_loras
+    if wants_nsfw and not has_nsfw:
+        raise ValueError(f"ملف LoRA غير موجود: {FLUX_NSFW_LORA} — نزّله من خلية النماذج أولًا")
+    if extra_lora and extra_lora != "بدون" and extra_lora in installed_loras and extra_lora_str > 0 \
+            and not (has_nsfw and extra_lora == FLUX_NSFW_LORA):
         has_extra = True
     else:
         has_extra = False
-    any_lora = has_realistic or has_extra
+    any_lora = has_realistic or has_extra or has_nsfw
 
     diff_dir = models_dir(cfg, "diffusion_models")
     if is_hq:
@@ -2141,6 +2193,11 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
             "model": model_ref, "lora_name": FLUX_REALISTIC_LORA, "strength_model": realistic_lora,
         }}
         model_ref = ["21", 0]
+    if has_nsfw:
+        wf["22"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": model_ref, "lora_name": FLUX_NSFW_LORA, "strength_model": nsfw_lora_str,
+        }}
+        model_ref = ["22", 0]
     if has_extra:
         wf["23"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
             "model": model_ref, "lora_name": extra_lora, "strength_model": extra_lora_str,
@@ -2180,7 +2237,8 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
         "upscale": applied_up,
         "face_lock": face_lock,
         "realistic_lora": realistic_lora if has_realistic else 0.0,
-        "task": {"new": "FLUX-New", "edit": "FLUX-Edit", "custom": "FLUX-Free"}[submode],
+        "nsfw_lora": nsfw_lora_str if has_nsfw else 0.0,
+        "task": {"new": "FLUX-New", "edit": "FLUX-Edit", "nude": "FLUX-Nude", "custom": "FLUX-Free"}[submode],
         "submode": submode,
         "batch_size": batch,
     }

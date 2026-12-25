@@ -214,6 +214,7 @@ a.btn { text-decoration: none; }
 
 /* mode cards */
 .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+#fluxSubModes { grid-template-columns: repeat(4, 1fr); }
 .mode {
   border: 3px solid var(--ink); border-radius: 18px; padding: 10px 12px; background: #fff;
   text-align: start; display: flex; flex-direction: column; box-shadow: var(--pop); transition: transform .08s;

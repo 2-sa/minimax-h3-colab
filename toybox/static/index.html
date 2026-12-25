@@ -70,10 +70,11 @@
       <span id="engineStatusHint" class="hint"></span>
     </div>
 
-    <!-- أوضاع FLUX.2 Klein 9B (آمنة) -->
+    <!-- أوضاع FLUX.2 Klein 9B -->
     <div class="modes" id="fluxSubModes">
       <button type="button" data-flux="new" class="mode pink active"><b>صورة جديدة</b><small>وضعية ولبس ومكان بوصف ذكي</small></button>
       <button type="button" data-flux="edit" class="mode blue"><b>تغيير الملابس</b><small>تبديل الزي مع ثبات الوجه والمشهد</small></button>
+      <button type="button" data-flux="nude" class="mode pink"><b>بدون ملابس</b><small>نفس الصورة والوضعية والمكان، بدون ملابس</small></button>
       <button type="button" data-flux="custom" class="mode yellow"><b>وصف حر</b><small>تحكم كامل بالوصف والمؤثرات</small></button>
     </div>
 
@@ -121,6 +122,9 @@
           <input id="fluxPlace" type="text" list="fluxPlaceList" placeholder="اختر أو اكتب المكان">
           <datalist id="fluxPlaceList"></datalist>
         </label>
+      </div>
+      <div id="fluxNudeBox" hidden>
+        <p class="hint">اختر صورة من المكتبة وأضفها للمراجع: تطلع نفسها بنفس الوضعية والمكان والإضاءة والأبعاد، بس بدون ملابس. تُفعَّل LoRA تلقائيًا بقوة 0.8.</p>
       </div>
       <div id="fluxEditBox" hidden>
         <label class="field">الملابس الجديدة
