@@ -2090,7 +2090,7 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
             f"lighting and camera angle exactly the same. Remove all her clothes completely, fully nude, "
             f"bare skin, no top, no bra, no underwear. Photorealistic, natural light. {extra}"
         ).strip()
-        preserve_pose = True
+        preserve_pose = bool(req.get("preserve_pose", True))
         face_lock = bool(req.get("face_lock", True))
     else:
         prompt = str(req.get("prompt") or "").strip()

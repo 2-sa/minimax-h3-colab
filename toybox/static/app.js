@@ -345,7 +345,7 @@ function syncFluxSubMode() {
   $("#fluxEditBox").hidden = s !== "edit";
   $("#fluxNudeBox").hidden = s !== "nude";
   $("#fluxPreserveWrap").hidden = false;
-  $("#fluxFaceLockWrap").hidden = s === "new";
+  $("#fluxFaceLockWrap").hidden = false;
   $("#fluxDescLabel").textContent = s === "custom" ? "الوصف الكامل" : "وصف إضافي";
   $("#fluxDesc").placeholder = s === "custom"
     ? "اكتب الوصف المطلوب بالتفصيل…"
@@ -824,10 +824,12 @@ function reuseJob(job) {
   if (job.mode === "image") {
     if (job.engine === "flux") {
       state.imgEngine = "flux";
-      state.fluxSub = job.submode || "custom";
+      state.fluxSub = "custom";
       state.top = "image";
       $("#fluxDesc").value = job.prompt || "";
       $("#fluxSeed").value = job.seed > 0 ? job.seed : -1;
+      $("#fluxPreservePose").checked = (job.submode === "edit" || job.submode === "nude");
+      $("#fluxFaceLock").checked = Boolean(job.face_lock);
       state.tray = (job.tray || []).filter(t => assetById(t.id));
       refreshWorkspace();
       toast("حُمّلت إعدادات الصورة");
@@ -1263,7 +1265,8 @@ function bind() {
     const b = e.target.closest("[data-flux]");
     if (b) {
       state.fluxSub = b.dataset.flux;
-      $("#fluxPreservePose").checked = (b.dataset.flux === "edit");
+      $("#fluxPreservePose").checked = (b.dataset.flux === "edit" || b.dataset.flux === "nude");
+      $("#fluxFaceLock").checked = (b.dataset.flux === "edit" || b.dataset.flux === "nude");
       syncFluxSubMode();
     }
   });
