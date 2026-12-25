@@ -193,15 +193,13 @@ print('رابط ComfyUI (سري — لا تنشره):', url or 'تعذّر اس�
 """),
     code("""#@title ④ تنزيل نماذج MiniMax H3 (نحو 37 GiB)
 USE_DRIVE_CACHE = False  #@param {type:"boolean"}
-from getpass import getpass
 from huggingface_hub import hf_hub_download
 from pathlib import Path
 import shutil
 
-_tok = globals().get('HF_TOKEN_LOCAL') or _resolve_hf_token()
+_tok = (globals().get('HF_TOKEN_LOCAL') or globals().get('HF_TOKEN') or _resolve_hf_token() or '').strip() or None
 if not _tok:
-    print('يمكنك ترك الحقل فارغًا للتنزيل العام، أو إدخال توكن القراءة فقط (مخفي):')
-    _tok = getpass('HF_TOKEN (اختياري): ').strip() or None
+    print('لم يُعثر على HF_TOKEN؛ سيُستخدم التنزيل العام (يمكنك إضافته في الخلية ① أو أسرار Colab إن لزم).')
 
 CACHE = None
 if USE_DRIVE_CACHE:
@@ -419,7 +417,6 @@ INCLUDE_REWRITER = True  #@param {type:"boolean"}
 #@markdown حزمة صور **P-H3-Image** الإضافية (+10 GiB فوق H3)
 INSTALL_PH3_IMAGE = False  #@param {type:"boolean"}
 
-from getpass import getpass
 from huggingface_hub import hf_hub_download
 from pathlib import Path
 import shutil, time
@@ -439,10 +436,9 @@ print(f'المساحة الحرة: {free_gib:.1f} GiB | المتوقع للحز�
 if free_gib < max(10, need_gib - 6):
     raise RuntimeError('المساحة الحرة لا تكفي للحزم المختارة؛ ألغِ تفعيل إحدى الحزم أو وسّع القرص.')
 
-_tok = globals().get('HF_TOKEN_LOCAL') or _resolve_hf_token()
+_tok = (globals().get('HF_TOKEN_LOCAL') or globals().get('HF_TOKEN') or _resolve_hf_token() or '').strip() or None
 if INSTALL_FLUX_KLEIN and not _tok:
-    print('أدخل توكن Hugging Face للقراءة فقط لنماذج FLUX.2 (إدخال مخفي، أو اتركه فارغًا للمتابعة):')
-    _tok = getpass('HF_TOKEN: ').strip() or None
+    raise ValueError('لم يُعثر على توكن Hugging Face. أدخله في حقل HF_TOKEN بالخلية ① (أو في أسرار Colab) ثم أعد تشغيل الخلية ① ثم ②.')
 
 CACHE = None
 if USE_DRIVE_CACHE:
