@@ -1,44 +1,68 @@
-"""H3 Toybox - a cute web frontend for MiniMax H3 on top of a running ComfyUI.
+"""Toybox العربي — واجهة ويب موحّدة وآمنة فوق ComfyUI لنماذج FLUX.2 Klein 9B وMiniMax H3.
 
-Modes
-  ref     Ref2VA: up to 9 images / 3 videos / 3 audios as references (@圖片1 ...).
-          One tray video can be marked "extend": its tail is pinned into the head of the
-          new clip (H3 Motion Context) and the result is joined back onto the source.
-  frames  I2VA / FL2VA / L2VA: first frame, last frame, or both (MiniMaxH3ImageToVideo).
-  text    T2VA: text only.
+الأوضاع
+  image   صور: محرك FLUX.2 Klein 9B (صورة جديدة / تغيير الملابس / وصف حر)
+          أو محرك P-H3-Image (توليد وتعديل بمرجع متعدد حتى 8 صور)
+  enhance تحسين صورة: رفع الدقة عبر 4x-UltraSharp مع خيار صقل التفاصيل وتثبيت الوجه
+  video   فيديو MiniMax H3: مرجع (Ref2VA) / إطار أول وأخير / نص فقط / تمديد فيديو
+  agent   وكيل الفيلم القصير: تخطيط وتوليد وربط عدة مقاطع آليًا
 
-Run with ComfyUI's embedded python (stdlib + PIL + av, all already installed):
-    F:\\CUI\\python_embeded\\python.exe -I server.py
-then open http://127.0.0.1:8190
+التشغيل المحلي:
+  python3 server.py
+ثم افتح http://127.0.0.1:8190
 """
+import os
+
+# تعطيل التتبع والقياسات عن بُعد قبل استيراد أي مكتبات فرعية
+for _k, _v in {
+    "HF_HUB_DISABLE_TELEMETRY": "1",
+    "DO_NOT_TRACK": "1",
+    "DISABLE_TELEMETRY": "1",
+    "SCARF_NO_ANALYTICS": "1",
+    "GRADIO_ANALYTICS_ENABLED": "False",
+    "ANONYMIZED_TELEMETRY": "False",
+    "PYTORCH_NO_TELEMETRY": "1",
+    "COMFYUI_DISABLE_TELEMETRY": "1",
+}.items():
+    os.environ.setdefault(_k, _v)
+
 import base64
 import copy
+import hashlib
+import hmac
+import http.cookies
 import io
+import ipaddress
 import json
+import logging
 import mimetypes
-import os
 import random
 import re
 import shutil
 import socket
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import av
 from PIL import Image, ImageOps
 
+LOG = logging.getLogger("toybox")
+logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 TEMPLATE_PATH = ROOT / "WF.json"
-# Everything the user makes lives under DATA (Colab points it at Google Drive so a dropped runtime loses nothing).
+
 DATA = Path(os.environ.get("H3TOYBOX_DATA") or ROOT)
 LIBRARY = DATA / "library"
 OUTPUTS = DATA / "outputs"
@@ -46,23 +70,96 @@ CONFIG_PATH = DATA / "config.json"
 JOBS_PATH = DATA / "jobs.json"
 FOLDERS_PATH = LIBRARY / "folders.json"
 STATS_PATH = DATA / "stats.json"
-# API keys are kept apart from the settings, so settings can sync to Drive while keys stay local.
 SECRETS_PATH = Path(os.environ.get("H3TOYBOX_SECRETS") or DATA / "secrets.json")
+TOKEN_FILE = Path(os.environ["H3TOYBOX_TOKEN_FILE"]) if os.environ.get("H3TOYBOX_TOKEN_FILE") else None
 PORT = int(os.environ.get("H3TOYBOX_PORT", 8190))
 FPS = 24
+
+MAX_JSON_BYTES = 4 * 1024 * 1024
+MAX_UPLOAD_BYTES = 250 * 1024 * 1024
+MAX_MODEL_BYTES = 30 * 1024 * 1024 * 1024  # 30 GiB ceiling for custom model downloads
+AUTH_COOKIE_NAME = "h3toybox_session"
+AUTH_MAX_FAILS = 10
+AUTH_WINDOW_SECONDS = 60
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
 AUDIO_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac"}
+ALLOWED_MODEL_EXT = {".safetensors", ".pth", ".pt", ".ckpt", ".gguf"}
+
+MODEL_SUBDIRS = {
+    "loras": "LoRA",
+    "diffusion_models": "نماذج التوليد (Diffusion)",
+    "upscale_models": "رفع الدقة (Upscaler)",
+    "text_encoders": "مشفّرات النص (Text Encoder)",
+    "vae": "VAE",
+}
+
+DEFAULT_COMFY_ROOT = Path(os.environ.get("COMFYUI_DIR") or "/content/ComfyUI")
+
+FLUX_SIZES = {
+    "نفس أبعاد الصورة": None,
+    "عمودي قياسي": [832, 1216],
+    "عمودي عالي": [1024, 1536],
+    "مربع": [1024, 1024],
+    "أفقي": [1536, 1024],
+}
+FLUX_MODES = ["سريع", "متوازن", "جودة عالية"]
+FLUX_UPSCALES = ["بدون", "تكبير سريع", "تكبير ذكي مضاعف", "تكبير فائق"]
+ENHANCE_MODES = ["تحسين ذكي مضاعف", "تحسين فائق رباعي", "تحسين الحدة دون تكبير"]
+
+FLUX_DEFAULT_NEGATIVE = (
+    "extra legs, three legs, extra arms, three arms, extra hands, extra fingers, missing fingers, "
+    "fused fingers, deformed hands, deformed feet, mutated body, bad anatomy, bad proportions, "
+    "duplicate limbs, duplicate face, crossed eyes, blurry, low quality, jpeg artifacts, "
+    "watermark, text, plastic skin, overexposed, oversaturated, cartoon, 3d render"
+)
+FLUX_QUALITY_SUFFIX = (
+    "single person, natural two arms and two legs, anatomically accurate body, "
+    "sharp focus, natural skin texture, realistic lighting, candid photograph, "
+    "anatomically correct proportions"
+)
+
+FLUX_POSES = [
+    {"label": "جالسة على السرير", "value": "sitting on a bed"},
+    {"label": "واقفة", "value": "standing"},
+    {"label": "مستلقية على جنبها", "value": "lying on her side on a bed, two legs naturally bent together"},
+    {"label": "جالسة على كنبة", "value": "sitting on a sofa"},
+    {"label": "سيلفي قريبة", "value": "close-up selfie"},
+    {"label": "مستلقية على ظهرها", "value": "lying on her back on a bed"},
+]
+FLUX_OUTFITS = [
+    {"label": "ملابس بيت واسعة", "value": "loose home clothes"},
+    {"label": "عباية سوداء وجينز وبلوزة", "value": "black abaya over jeans and a simple blouse"},
+    {"label": "فستان أنيق", "value": "simple elegant dress"},
+    {"label": "بيجامة مريحة", "value": "comfortable pajamas"},
+]
+FLUX_PLACES = [
+    {"label": "شقتها", "value": "in her apartment"},
+    {"label": "مقهى مختص", "value": "in a specialty coffee shop"},
+    {"label": "الشاطئ", "value": "at the beach"},
+    {"label": "البر وقت الغروب", "value": "in the desert at sunset"},
+    {"label": "مركز تسوق", "value": "in a shopping mall"},
+]
+
+FLUX_KV_MODEL = "flux-2-klein-9b-kv-fp8.safetensors"
+FLUX_FAST_MODEL = "flux-2-klein-9b-fp8.safetensors"
+FLUX_BASE_MODEL = "flux-2-klein-base-9b-fp8.safetensors"
+FLUX_CLIP_MODEL = "qwen_3_8b_fp8mixed.safetensors"
+FLUX_VAE_MODEL = "flux2-vae.safetensors"
+FLUX_REALISTIC_LORA = "Flux2 Klein 9B Realistic Detail LoRA.safetensors"
+UPSCALE_MODEL_NAME = "4x-UltraSharp.pth"
 
 DEFAULT_CONFIG = {
     "comfy_url": "http://127.0.0.1:8188",
-    "comfy_input_dir": r"F:\CUI\ComfyUI\input",
+    "comfy_input_dir": str(DEFAULT_COMFY_ROOT / "input"),
+    "comfy_models_dir": str(DEFAULT_COMFY_ROOT / "models"),
+    "comfy_output_dir": str(DEFAULT_COMFY_ROOT / "output"),
     "guides": {
         "ref": str(ROOT / "guides" / "VIDEO_PROMPT_WRITING_GUIDE_ref_en.md"),
         "base": str(ROOT / "guides" / "VIDEO_PROMPT_WRITING_GUIDE_base_en.md"),
     },
-    "skills_dir": r"F:\CUI\ComfyUI\custom_nodes\minimax-h3-seedance-music3-prompt-enhancer-t8\directional_skills",
+    "skills_dir": "/content/t8-enhancer/directional_skills",
     "rewriter": {
         "model": "minimax_h3_rewriter_ref2va_qwen3.5_9b_w4a8.safetensors",
         "thinking": False,
@@ -73,40 +170,31 @@ DEFAULT_CONFIG = {
         "top_k": 20,
         "image_side": 768,
         "video_frames": 8,
-        # local = the quantized H3 rewriter inside ComfyUI; gemini / openai = remote endpoints
         "provider": "local",
         "gemini": {"api_key": "", "model": "gemini-3.8-flash"},
         "openai": {"base_url": "", "api_key": "", "model": ""},
     },
-    # 快速模式 (default on): fewer SelfLift steps, half at low resolution and half at high
     "steps": {"normal": [12, 6], "fast": [8, 4]},
-    # LoRA node ids in WF.json. "drama" LoRAs always apply; "action" LoRAs apply only
-    # when motion intensity is on, with strength = template strength * multiplier.
     "loras": {
         "drama": ["53", "400", "404"],
         "action": ["342", "344", "343"],
     },
     "intensity_multipliers": {"low": 0.6, "mid": 1.0, "high": 1.3},
-    # extension (H3 Motion Context): frames of the source tail pinned into the new clip
     "extend": {"context_length": "22", "audio_context_length": 24, "tail_seconds": 3.0},
-    # Colab: unload the 9B rewriter right after it answers, so it never sits in RAM next to the H3 models
     "free_after_rewrite": False,
-    # 🤖 短片 Agent: the planner that turns refs + one instruction into a segment contract.
-    # openai = any OpenAI-compatible server (the local MoE on llama.cpp by default);
-    # gemini = Google API, key read from key_file at call time (never copied into config or the browser)
     "agent": {
-        "provider": "openai",
+        "provider": "gemini",
         "base_url": "http://127.0.0.1:8080/v1",
         "model": "qwen36-35b-a3b",
         "gemini_model": "gemini-3.5-flash-lite",
-        "gemini_key_file": "",
         "temperature": 0.6,
         "max_seconds": 60,
     },
-    # 🖼 圖片 tab: Qwen-Image 2.1 with ComfyUI's own template wiring (TextEncodeQwenImage21 + KSampler, cfg 1)
     "image": {
-        # qwen = Qwen-Image 2.1 (desktop); ph3 = P-H3-Image, a LoRA on the H3 model (Colab: +10 GB instead of +20 GB)
-        "engine": "qwen",
+        "engine": "flux",
+        "installed": True,
+        "ph3_installed": False,
+        "flux_installed": False,
         "ph3": {
             "unet": "Minimax-h3_Singularity_x_10Eros-Max_PRISM_int8.safetensors",
             "lora": "p-h3-image_lora_bf16.safetensors",
@@ -124,15 +212,14 @@ DEFAULT_CONFIG = {
         "spec_edit": str(ROOT / "guides" / "qwen_image_2.1_edit_spec.txt"),
     },
 }
-# long side of a generated picture, per size button
-IMAGE_SIZES = {"1K": 1024, "1.3K": 1344, "1.6K": 1664, "2K": 2048, "2.7K": 2720}  # P-H3 is best at 2K+
 
-# Node ids in WF.json that the server rewires
+IMAGE_SIZES = {"1K": 1024, "1.3K": 1344, "1.6K": 1664, "2K": 2048, "2.7K": 2720}
+
 N_COND, N_SAMPLER, N_SCHED, N_SHIFT, N_BRIDGE = "265", "397", "261", "333", "402"
 N_VAE, N_AVAE, N_CLIP, N_LEN, N_SECONDS = "36", "37", "38", "250", "259"
 N_DECODE, N_ADECODE = "253", "254"
-PREVIEW_ONLY = ("401", "329", "364", "51", "252")  # ChunkFeedForward + preview override + VHS + sample inputs
-N_IMG_ENC, N_IMG_SAMPLER, N_IMG_SAVE = "ienc", "isamp", "isave"  # node ids of the 🖼 圖片 graph
+PREVIEW_ONLY = ("401", "329", "364", "51", "252")
+N_IMG_ENC, N_IMG_SAMPLER, N_IMG_SAVE = "ienc", "isamp", "isave"
 
 SYSTEM_REF = (
     "You enhance prompts for reference-conditioned video and audio generation (Ref2VA). "
@@ -149,23 +236,55 @@ SYSTEM_BASE = (
     "with plain-text headers and no Markdown fences.\n\n"
 )
 LABEL = {"image": "Picture", "video": "Video", "audio": "Audio"}
-CHINESE_NAME = {"image": "图片", "video": "视频", "audio": "音频"}
-# @圖片1 / @影片1 / @音訊1, plus H3Easy-style @Image1 / @Video1 / @Audio1
-MENTION_RE = re.compile(r"@(圖片|图片|Image|影片|视频|Video|音訊|音频|Audio)\s?(\d+)", re.IGNORECASE)
-MENTION_KIND = {"圖片": "image", "图片": "image", "image": "image", "影片": "video", "视频": "video",
-                "video": "video", "音訊": "audio", "音频": "audio", "audio": "audio"}
+MEDIA_NAME = {"image": "image", "video": "video", "audio": "audio"}
+
+# دعم الإشارات العربية والإنجليزية (مع إبقاء التوافق الخلفي لرموز الإشارات السابقة)
+MENTION_RE = re.compile(
+    r"@(صورة|صور|فيديو|مقطع|صوت|圖片|图片|Image|影片|视频|Video|音訊|音频|Audio)\s?(\d+)",
+    re.IGNORECASE,
+)
+MENTION_KIND = {
+    "صورة": "image", "صور": "image", "image": "image",
+    "فيديو": "video", "مقطع": "video", "video": "video",
+    "صوت": "audio", "audio": "audio",
+    "\u5716\u7247": "image", "\u56fe\u7247": "image",
+    "\u5f71\u7247": "video", "\u89c6\u9891": "video",
+    "\u97f3\u8a0a": "audio", "\u97f3\u9891": "audio",
+}
 ASPECTS = {"16:9": (16, 9), "9:16": (9, 16), "1:1": (1, 1), "4:3": (4, 3), "3:4": (3, 4), "21:9": (21, 9)}
 VISION = "<|vision_start|><|image_pad|><|vision_end|>"
-# Display names follow the T8 enhancer's docs/directional-skills.md
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
 SKILL_NAMES = {
-    "wushu_combat": "Jojocodex-武術打鬥", "high_density_combat": "土豆-高密度連續攻防",
-    "continuous_combat": "Fisher-連續戰鬥長鏡頭", "cinematic_gunfight": "兔子-電影槍戰導演",
-    "ning_wenwu": "寧版-文武雙全", "drama_scene": "戲劇場面｜關係與潛台詞",
-    "situational_drama": "情境戲劇｜處境與鋪墊回收", "zhenzhen_pov": "貞貞-POV劇情導演",
+    "wushu_combat": "قتال فنون قتالية",
+    "high_density_combat": "مواجهات سريعة متتابعة",
+    "continuous_combat": "لقطة قتال متصلة",
+    "cinematic_gunfight": "مطاردة وإطلاق نار سينمائي",
+    "ning_wenwu": "مزيج درامي وحركي",
+    "drama_scene": "مشهد درامي وحوار",
+    "situational_drama": "دراما موقف وبناء أحداث",
+    "zhenzhen_pov": "إخراج منظور الشخص الأول",
 }
 
-lock = threading.Lock()
+METADATA_HOSTS = {"metadata.google.internal", "metadata.goog", "169.254.169.254", "fd00:ec2::254"}
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+API_KEYS = (("rewriter", "gemini"), ("rewriter", "openai"))
 
+lock = threading.Lock()
+REFRESH_LOCK = threading.Lock()
+AGENT_LOCK = threading.Lock()
+DOWNLOAD_LOCK = threading.Lock()
+AUTH_LOCK = threading.Lock()
+ENGINE_LOCK = threading.Lock()
+
+AGENT_CANCEL = set()
+_LAST_ENGINE = None
+_TOKEN_CACHE = {"mtime": None, "value": ""}
+_AUTH_FAILS = {}  # client_ip -> [timestamps]
+_DOWNLOAD_STATE = {"running": False, "status": "idle", "message": "جاهز لتنزيل النماذج.", "file": "", "size_mb": 0.0, "error": ""}
+
+
+# ---------------------------------------------------------------- helpers & security
 
 def load_json(path, default):
     if path.exists():
@@ -173,10 +292,21 @@ def load_json(path, default):
     return copy.deepcopy(default)
 
 
-def save_json(path, data):
-    tmp = path.with_suffix(".tmp")
+def save_json(path, data, mode=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    if mode is not None and os.name != "nt":
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
     tmp.replace(path)
+    if mode is not None and os.name != "nt":
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
 
 
 def deep_merge(base, extra):
@@ -188,13 +318,185 @@ def deep_merge(base, extra):
     return base
 
 
-API_KEYS = (("rewriter", "gemini"), ("rewriter", "openai"))
+def require_safe_id(val, label="المعرّف"):
+    s = str(val or "")
+    if not SAFE_ID_RE.match(s):
+        raise ValueError(f"{label} غير صالح")
+    return s
 
+
+def safe_child(base, rel):
+    rel_text = urllib.parse.unquote(str(rel or ""))
+    if not rel_text or "\x00" in rel_text or "\\" in rel_text or rel_text.startswith("/"):
+        raise ValueError("مسار غير صالح")
+    parts = Path(rel_text).parts
+    if any(p in ("..", "") for p in parts):
+        raise ValueError("مسار غير صالح")
+    base_res = base.resolve()
+    target = (base_res / rel_text).resolve()
+    if target == base_res or not target.is_relative_to(base_res):
+        raise ValueError("مسار غير صالح")
+    return target
+
+
+def _is_forbidden_ip(ip_obj, *, block_private=False):
+    if ip_obj.is_link_local or ip_obj == ipaddress.ip_address("169.254.169.254"):
+        return True
+    try:
+        if ip_obj in ipaddress.ip_network("fd00:ec2::/64"):
+            return True
+    except ValueError:
+        pass
+    if block_private:
+        if (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local
+                or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified):
+            return True
+    return False
+
+
+def validate_http_url(url, *, loopback_only=False, https_only=False, block_private=False):
+    raw = str(url or "").strip()
+    if not raw or any(ch in raw for ch in ("\r", "\n", "\x00")):
+        raise ValueError("الرابط غير صالح")
+    u = urllib.parse.urlparse(raw)
+    allowed_schemes = ("https",) if https_only else ("http", "https")
+    if u.scheme.lower() not in allowed_schemes:
+        scheme_hint = "https://" if https_only else "http:// أو https://"
+        raise ValueError(f"يُسمح فقط بروابط {scheme_hint}")
+    host = (u.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("الرابط يفتقر إلى اسم المضيف")
+    if host in METADATA_HOSTS:
+        raise ValueError("رُفض الوصول إلى عنوان بيانات السحابة")
+    if loopback_only and os.environ.get("H3TOYBOX_ALLOW_REMOTE_COMFY") != "1":
+        if host not in LOOPBACK_HOSTS:
+            raise ValueError("يُسمح فقط بعنوان ComfyUI محلي (127.0.0.1 أو localhost)")
+        return raw
+
+    # check literal IP first
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        ip_obj = None
+    if ip_obj is not None:
+        if _is_forbidden_ip(ip_obj, block_private=block_private):
+            raise ValueError("رُفض الوصول إلى عنوان شبكة محظور")
+        return raw
+
+    if block_private:
+        if host in LOOPBACK_HOSTS or host.endswith(".local"):
+            raise ValueError("رُفض الوصول إلى مضيف محلي أو داخلي")
+        try:
+            infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        except socket.gaierror as e:
+            raise ValueError(f"تعذّر تحليل اسم المضيف: {e}")
+        for info in infos:
+            addr = info[4][0].split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if _is_forbidden_ip(resolved_ip, block_private=True):
+                raise ValueError("رُفض الوصول إلى عنوان IP خاص أو محظور")
+    return raw
+
+
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """يتحقق من كل إعادة توجيه لمنع التحويل إلى بروتوكولات أو شبكات داخلية محظورة."""
+
+    def __init__(self, *, https_only=True, block_private=True):
+        self.https_only = https_only
+        self.block_private = block_private
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        abs_url = urllib.parse.urljoin(req.full_url, newurl)
+        validate_http_url(abs_url, https_only=self.https_only, block_private=self.block_private)
+        new_req = super().redirect_request(req, fp, code, msg, headers, abs_url)
+        if new_req is not None:
+            old_host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+            new_host = (urllib.parse.urlparse(abs_url).hostname or "").lower()
+            if old_host != new_host:
+                new_req.remove_header("Authorization")
+        return new_req
+
+
+def active_access_token():
+    env_tok = os.environ.get("H3TOYBOX_ACCESS_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    if TOKEN_FILE and TOKEN_FILE.is_file():
+        try:
+            mtime = TOKEN_FILE.stat().st_mtime
+            if _TOKEN_CACHE["mtime"] != mtime:
+                _TOKEN_CACHE["value"] = TOKEN_FILE.read_text(encoding="utf-8").strip()
+                _TOKEN_CACHE["mtime"] = mtime
+            return _TOKEN_CACHE["value"]
+        except OSError:
+            return ""
+    return ""
+
+
+def _session_digest(token):
+    return hmac.new(token.encode("utf-8"), b"h3toybox-session-v1", hashlib.sha256).hexdigest()
+
+
+def is_authenticated(handler):
+    token = active_access_token()
+    if not token:
+        return True
+    expected = _session_digest(token)
+    header_tok = (handler.headers.get("X-Access-Token") or "").strip()
+    if header_tok and hmac.compare_digest(header_tok, token):
+        return True
+    cookie_header = handler.headers.get("Cookie") or ""
+    if cookie_header:
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(cookie_header)
+            morsel = jar.get(AUTH_COOKIE_NAME)
+            if morsel and hmac.compare_digest(morsel.value, expected):
+                return True
+        except http.cookies.CookieError:
+            pass
+    return False
+
+
+def _is_https_request(handler):
+    if (handler.headers.get("X-Forwarded-Proto") or "").lower().startswith("https"):
+        return True
+    cf_visitor = handler.headers.get("Cf-Visitor") or ""
+    return '"https"' in cf_visitor.lower()
+
+
+def _auth_rate_limited(client_ip):
+    now = time.time()
+    with AUTH_LOCK:
+        hits = [t for t in _AUTH_FAILS.get(client_ip, []) if now - t < AUTH_WINDOW_SECONDS]
+        _AUTH_FAILS[client_ip] = hits
+        return len(hits) >= AUTH_MAX_FAILS
+
+
+def _record_auth_fail(client_ip):
+    now = time.time()
+    with AUTH_LOCK:
+        hits = [t for t in _AUTH_FAILS.get(client_ip, []) if now - t < AUTH_WINDOW_SECONDS]
+        hits.append(now)
+        _AUTH_FAILS[client_ip] = hits
+
+
+def _clear_auth_fail(client_ip):
+    with AUTH_LOCK:
+        _AUTH_FAILS.pop(client_ip, None)
+
+
+# ---------------------------------------------------------------- config
 
 def load_config():
     saved = load_json(CONFIG_PATH, {})
-    saved.pop("guide_path", None)  # H3 Studio's single-guide key
+    saved.pop("guide_path", None)
     cfg = deep_merge(copy.deepcopy(DEFAULT_CONFIG), saved)
+    # احذف أي مسار ملف مفاتيح قديم مخزّن في الإعدادات
+    cfg.get("agent", {}).pop("gemini_key_file", None)
     secrets = load_json(SECRETS_PATH, {})
     for a, b in API_KEYS:
         if secrets.get(b):
@@ -203,8 +505,31 @@ def load_config():
 
 
 def public_config(cfg):
-    """Config for the browser: API keys are never sent back, only whether one is stored."""
-    out = copy.deepcopy(cfg)
+    """إعدادات المتصفح: لا تُرسل المفاتيح السرية ولا مسارات الخادم الحساسة."""
+    out = {
+        "comfy_url": cfg["comfy_url"],
+        "rewriter": copy.deepcopy(cfg["rewriter"]),
+        "steps": copy.deepcopy(cfg["steps"]),
+        "loras": copy.deepcopy(cfg["loras"]),
+        "intensity_multipliers": copy.deepcopy(cfg["intensity_multipliers"]),
+        "extend": copy.deepcopy(cfg["extend"]),
+        "agent": {
+            "provider": cfg["agent"].get("provider", "gemini"),
+            "base_url": cfg["agent"].get("base_url", ""),
+            "model": cfg["agent"].get("model", ""),
+            "gemini_model": cfg["agent"].get("gemini_model", "gemini-3.5-flash-lite"),
+            "temperature": cfg["agent"].get("temperature", 0.6),
+            "max_seconds": cfg["agent"].get("max_seconds", 60),
+        },
+        "image": {
+            "engine": cfg["image"].get("engine", "flux"),
+            "installed": cfg["image"].get("installed", True),
+            "flux_installed": cfg["image"].get("flux_installed", False),
+            "ph3_installed": cfg["image"].get("ph3_installed", False),
+            "steps": cfg["image"].get("steps", 25),
+            "cfg": cfg["image"].get("cfg", 1.0),
+        },
+    }
     for a, b in API_KEYS:
         sect = out[a][b]
         sect["has_key"] = bool(sect.get("api_key"))
@@ -212,34 +537,98 @@ def public_config(cfg):
     return out
 
 
+def _as_str_list(val):
+    if not isinstance(val, list):
+        return []
+    return [str(x).strip() for x in val if isinstance(x, (str, int)) and SAFE_ID_RE.match(str(x).strip())]
+
+
 def save_config(new):
-    """An empty api_key from the form keeps the stored key; "__CLEAR__" removes it."""
+    """يحفظ الحقول الآمنة المصرّح بها فقط ويحجب تعديل المسارات المحلية."""
+    if not isinstance(new, dict):
+        raise ValueError("صيغة الإعدادات غير صالحة")
     old = load_config()
-    new = {k: new[k] for k in DEFAULT_CONFIG if k in new}
-    for a, b in API_KEYS:
-        sect = new.get(a, {}).get(b)
-        if isinstance(sect, dict):
-            sect.pop("has_key", None)
-            key = sect.get("api_key", "")
-            sect["api_key"] = "" if key == "__CLEAR__" else key.strip() or old[a][b].get("api_key", "")
+    stored = load_json(CONFIG_PATH, {})
+    stored.get("agent", {}).pop("gemini_key_file", None)
+
+    if "comfy_url" in new:
+        stored["comfy_url"] = validate_http_url(new["comfy_url"], loopback_only=True)
+
+    if isinstance(new.get("rewriter"), dict):
+        nr = new["rewriter"]
+        sr = stored.setdefault("rewriter", {})
+        if nr.get("provider") in ("local", "gemini", "openai"):
+            sr["provider"] = nr["provider"]
+        for key in ("model", "mtp"):
+            if key in nr and isinstance(nr[key], str):
+                sr[key] = nr[key].strip()[:180]
+        if "thinking" in nr:
+            sr["thinking"] = bool(nr["thinking"])
+        for key, lo, hi, cast in (
+            ("max_length", 256, 32768, int),
+            ("temperature", 0.05, 2.0, float),
+            ("top_p", 0.05, 1.0, float),
+            ("top_k", 1, 200, int),
+            ("image_side", 256, 2048, int),
+        ):
+            if key in nr and nr[key] not in (None, ""):
+                sr[key] = cast(max(lo, min(hi, cast(nr[key]))))
+        if isinstance(nr.get("gemini"), dict):
+            sg = sr.setdefault("gemini", {})
+            if isinstance(nr["gemini"].get("model"), str):
+                sg["model"] = nr["gemini"]["model"].strip()[:120]
+        if isinstance(nr.get("openai"), dict):
+            so = sr.setdefault("openai", {})
+            base = str(nr["openai"].get("base_url") or "").strip()
+            so["base_url"] = validate_http_url(base) if base else ""
+            if isinstance(nr["openai"].get("model"), str):
+                so["model"] = nr["openai"]["model"].strip()[:180]
+
+    if isinstance(new.get("loras"), dict):
+        nl = new["loras"]
+        sl = stored.setdefault("loras", {})
+        if "drama" in nl:
+            sl["drama"] = _as_str_list(nl["drama"])
+        if "action" in nl:
+            sl["action"] = _as_str_list(nl["action"])
+
+    if isinstance(new.get("agent"), dict):
+        na = new["agent"]
+        sa = stored.setdefault("agent", {})
+        if na.get("provider") in ("openai", "gemini"):
+            sa["provider"] = na["provider"]
+        if "base_url" in na:
+            base = str(na.get("base_url") or "").strip()
+            sa["base_url"] = validate_http_url(base) if base else ""
+        for key in ("model", "gemini_model"):
+            if key in na and isinstance(na[key], str):
+                sa[key] = na[key].strip()[:180]
+        if "temperature" in na and na["temperature"] not in (None, ""):
+            sa["temperature"] = float(max(0.05, min(2.0, float(na["temperature"]))))
+
+    if isinstance(new.get("image"), dict):
+        eng = new["image"].get("engine")
+        if eng in ("flux", "ph3", "qwen"):
+            stored.setdefault("image", {})["engine"] = eng
+
     secrets = {}
     for a, b in API_KEYS:
-        sect = new.get(a, {}).get(b)
-        key = sect.pop("api_key", "") if isinstance(sect, dict) else old[a][b].get("api_key", "")
+        sect = new.get(a, {}).get(b) if isinstance(new.get(a), dict) else None
+        if isinstance(sect, dict) and "api_key" in sect:
+            raw_key = str(sect.get("api_key") or "")
+            key = "" if raw_key == "__CLEAR__" else (raw_key.strip() or old[a][b].get("api_key", ""))
+        else:
+            key = old[a][b].get("api_key", "")
         if key:
             secrets[b] = key
-    stored = deep_merge(load_json(CONFIG_PATH, {}), new)
-    for a, b in API_KEYS:  # keys written by older versions into config.json
         stored.get(a, {}).get(b, {}).pop("api_key", None)
+
     save_json(CONFIG_PATH, stored)
     if secrets or SECRETS_PATH.exists():
-        SECRETS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        save_json(SECRETS_PATH, secrets)
+        save_json(SECRETS_PATH, secrets, mode=0o600)
 
 
 def restore_inputs(cfg):
-    """Library assets also live in ComfyUI's input folder. A fresh runtime (or a new ComfyUI) starts with
-    that folder empty while the library on Drive is intact, so put the copies back before the first job."""
     inp = Path(cfg["comfy_input_dir"])
     if not inp.is_dir():
         return 0
@@ -252,25 +641,235 @@ def restore_inputs(cfg):
     return restored
 
 
+def models_dir(cfg, subdir=None):
+    base = Path(cfg.get("comfy_models_dir") or DEFAULT_COMFY_ROOT / "models")
+    return base / subdir if subdir else base
+
+
+def list_lora_files(cfg):
+    d = models_dir(cfg, "loras")
+    if not d.is_dir():
+        return []
+    return sorted(
+        f.name for f in d.iterdir()
+        if f.is_file() and f.suffix.lower() in ALLOWED_MODEL_EXT
+    )
+
+
+def installed_models_info(cfg):
+    groups = []
+    for sub, title in MODEL_SUBDIRS.items():
+        d = models_dir(cfg, sub)
+        files = []
+        if d.is_dir():
+            files = sorted(
+                [{"name": f.name, "size_mb": round(f.stat().st_size / (1024 * 1024), 1)}
+                 for f in d.iterdir()
+                 if f.is_file() and f.suffix.lower() in ALLOWED_MODEL_EXT],
+                key=lambda x: x["name"].lower(),
+            )
+        groups.append({"type": sub, "title": title, "files": files})
+    diff = models_dir(cfg, "diffusion_models")
+    te = models_dir(cfg, "text_encoders")
+    vae = models_dir(cfg, "vae")
+    loras = models_dir(cfg, "loras")
+    up = models_dir(cfg, "upscale_models")
+    ph3_files = cfg["image"]["ph3"]
+    capabilities = {
+        "flux_klein": (
+            (diff / FLUX_FAST_MODEL).is_file()
+            and (te / FLUX_CLIP_MODEL).is_file()
+            and (vae / FLUX_VAE_MODEL).is_file()
+        ),
+        "flux_base": (diff / FLUX_BASE_MODEL).is_file(),
+        "flux_kv": (diff / FLUX_KV_MODEL).is_file(),
+        "realistic_lora": (loras / FLUX_REALISTIC_LORA).is_file(),
+        "upscaler": (up / UPSCALE_MODEL_NAME).is_file(),
+        "ph3": (
+            (loras / ph3_files["lora"]).is_file()
+            and (te / ph3_files["clip"]).is_file()
+            and (vae / ph3_files["vae"]).is_file()
+        ),
+        "h3_video": (
+            (diff / ph3_files["unet"]).is_file()
+            and (te / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors").is_file()
+        ),
+        "rewriter": (te / cfg["rewriter"]["model"]).is_file(),
+    }
+    return {
+        "groups": groups,
+        "loras": list_lora_files(cfg),
+        "capabilities": capabilities,
+        "download": dict(_DOWNLOAD_STATE),
+    }
+
+
+def start_model_download(cfg, body):
+    model_type = str(body.get("model_type") or "").strip()
+    if model_type not in MODEL_SUBDIRS:
+        raise ValueError("نوع النموذج غير صالح")
+    raw = str(body.get("url") or "").strip()
+    if not raw:
+        raise ValueError("أدخل رابط النموذج أو صيغة مستودع Hugging Face")
+    custom_name = str(body.get("name") or "").strip()
+    if custom_name:
+        custom_name = Path(custom_name).name
+        if ".." in custom_name or "/" in custom_name or "\\" in custom_name:
+            raise ValueError("اسم الملف غير صالح")
+        if Path(custom_name).suffix.lower() not in ALLOWED_MODEL_EXT:
+            raise ValueError("امتداد الملف غير مسموح به")
+    civitai_key = str(body.get("civitai_key") or "").strip()
+
+    if "::" in raw and not raw.startswith(("http://", "https://")):
+        repo_id, filename = [p.strip() for p in raw.split("::", 1)]
+        if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo_id):
+            raise ValueError("صيغة المستودع غير صالحة (المتوقع: owner/repo :: file.safetensors)")
+        if ".." in filename or filename.startswith("/") or "\\" in filename:
+            raise ValueError("مسار الملف داخل المستودع غير صالح")
+        check_name = custom_name or Path(filename).name
+        if Path(check_name).suffix.lower() not in ALLOWED_MODEL_EXT:
+            raise ValueError("امتداد الملف غير مسموح به")
+    else:
+        validated = validate_http_url(raw, https_only=True, block_private=True)
+        if not custom_name:
+            url_name = Path(urllib.parse.unquote(urllib.parse.urlparse(validated).path)).name
+            if url_name and "." in url_name and Path(url_name).suffix.lower() not in ALLOWED_MODEL_EXT:
+                raise ValueError("امتداد الملف غير مسموح به")
+
+    with DOWNLOAD_LOCK:
+        if _DOWNLOAD_STATE["running"]:
+            raise ValueError("جارٍ تنزيل نموذج آخر حاليًا، انتظر حتى ينتهي")
+        _DOWNLOAD_STATE.update(running=True, status="running", message="جارٍ التحقق من الرابط وبدء التنزيل…",
+                               file=custom_name or raw[:60], size_mb=0.0, error="")
+
+    dest_dir = models_dir(cfg, model_type)
+    threading.Thread(
+        target=_model_download_worker,
+        args=(dest_dir, raw, custom_name, civitai_key),
+        daemon=True,
+    ).start()
+    return dict(_DOWNLOAD_STATE)
+
+
+def _model_download_worker(dest_dir, raw, custom_name, civitai_key):
+    part_path = None
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        hf_tok = os.environ.get("HF_TOKEN", "").strip() or None
+
+        # صيغة Hugging Face المختصرة: owner/repo :: path/file.safetensors
+        if "::" in raw and not raw.startswith(("http://", "https://")):
+            repo_id, filename = [p.strip() for p in raw.split("::", 1)]
+            if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo_id):
+                raise ValueError("صيغة المستودع غير صالحة (المتوقع: owner/repo :: file.safetensors)")
+            if ".." in filename or filename.startswith("/") or "\\" in filename:
+                raise ValueError("مسار الملف داخل المستودع غير صالح")
+            final_name = custom_name or Path(filename).name
+            if Path(final_name).suffix.lower() not in ALLOWED_MODEL_EXT:
+                raise ValueError("امتداد الملف غير مسموح به")
+            from huggingface_hub import hf_hub_download
+            dl_path = Path(hf_hub_download(repo_id=repo_id, filename=filename, local_dir=str(dest_dir), token=hf_tok))
+            dest_path = safe_child(dest_dir, final_name)
+            if dl_path.resolve() != dest_path.resolve():
+                dl_path.replace(dest_path)
+            size_mb = round(dest_path.stat().st_size / (1024 * 1024), 1)
+            with DOWNLOAD_LOCK:
+                _DOWNLOAD_STATE.update(running=False, status="done", file=final_name, size_mb=size_mb,
+                                       message=f"اكتمل تنزيل {final_name} ({size_mb} MB)", error="")
+            return
+
+        # رابط HTTPS مباشر فقط مع منع الشبكات الخاصة والداخلية
+        url = validate_http_url(raw, https_only=True, block_private=True)
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        headers = {"User-Agent": "Toybox-Arabic/1.0"}
+        if host == "huggingface.co" or host.endswith(".huggingface.co"):
+            if "/blob/" in url:
+                url = url.replace("/blob/", "/resolve/", 1)
+            if hf_tok:
+                headers["Authorization"] = f"Bearer {hf_tok}"
+        elif (host == "civitai.com" or host.endswith(".civitai.com")) and civitai_key:
+            headers["Authorization"] = f"Bearer {civitai_key}"
+
+        opener = urllib.request.build_opener(SafeRedirectHandler(https_only=True, block_private=True))
+        req = urllib.request.Request(url, headers=headers)
+        with opener.open(req, timeout=120) as resp:
+            final_name = custom_name
+            if not final_name:
+                cd = resp.headers.get("Content-Disposition", "")
+                m = re.search(r"""filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?""", cd, flags=re.IGNORECASE)
+                if m:
+                    final_name = Path(urllib.parse.unquote(m.group(1).strip())).name
+            if not final_name:
+                final_name = Path(urllib.parse.unquote(urllib.parse.urlparse(resp.geturl()).path)).name
+            if not final_name or Path(final_name).suffix.lower() not in ALLOWED_MODEL_EXT:
+                raise ValueError("امتداد الملف غير مسموح به أو غير معروف؛ استخدم امتداد نموذج مدعوم (.safetensors / .pth / .pt / .ckpt / .gguf)")
+            dest_path = safe_child(dest_dir, final_name)
+            part_path = dest_path.with_name(dest_path.name + ".part")
+            written = 0
+            with open(part_path, "wb") as out_f:
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > MAX_MODEL_BYTES:
+                        raise ValueError("تجاوز الملف الحد الأقصى المسموح به (30 GiB)")
+                    out_f.write(chunk)
+                    if written % (16 * 1024 * 1024) < 1024 * 1024:
+                        with DOWNLOAD_LOCK:
+                            _DOWNLOAD_STATE.update(file=final_name, size_mb=round(written / (1024 * 1024), 1),
+                                                   message=f"جارٍ تنزيل {final_name} ({written / (1024 * 1024):.1f} MB)…")
+            part_path.replace(dest_path)
+            part_path = None
+        size_mb = round(dest_path.stat().st_size / (1024 * 1024), 1)
+        with DOWNLOAD_LOCK:
+            _DOWNLOAD_STATE.update(running=False, status="done", file=final_name, size_mb=size_mb,
+                                   message=f"اكتمل تنزيل {final_name} ({size_mb} MB)", error="")
+    except Exception as e:
+        if part_path and part_path.exists():
+            part_path.unlink(missing_ok=True)
+        LOG.warning("Model download failed: %s", e)
+        with DOWNLOAD_LOCK:
+            _DOWNLOAD_STATE.update(running=False, status="error", message=f"تعذّر التنزيل: {e}", error=str(e))
+
+
 # ---------------------------------------------------------------- ComfyUI client
 
 def comfy(cfg, path, payload=None, timeout=60):
-    url = cfg["comfy_url"].rstrip("/") + path
+    base = validate_http_url(cfg["comfy_url"], loopback_only=True).rstrip("/")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
+
+
+def free_vram(cfg):
+    try:
+        comfy(cfg, "/free", {"unload_models": True, "free_memory": True}, timeout=15)
+        return True
+    except Exception as e:
+        LOG.warning("Failed to free VRAM: %s", e)
+        return False
+
+
+def ensure_engine_vram(cfg, engine_group):
+    """يُفرغ الذاكرة تلقائيًا عند التبديل بين محرك H3 ومحرك FLUX.2 Klein."""
+    global _LAST_ENGINE
+    with ENGINE_LOCK:
+        if _LAST_ENGINE is not None and _LAST_ENGINE != engine_group:
+            free_vram(cfg)
+        _LAST_ENGINE = engine_group
 
 
 def queue_prompt(cfg, wf):
     try:
         return comfy(cfg, "/prompt", {"prompt": wf, "client_id": MONITOR.client_id})["prompt_id"]
     except urllib.error.HTTPError as e:
-        raise RuntimeError("ComfyUI 拒絕了工作流：" + e.read().decode("utf-8", "replace")[:2000])
+        raise RuntimeError("رفض ComfyUI الطلب: " + e.read().decode("utf-8", "replace")[:2000])
 
 
 def history_entry(cfg, prompt_id):
-    return comfy(cfg, f"/history/{prompt_id}").get(prompt_id)
+    return comfy(cfg, f"/history/{urllib.parse.quote(prompt_id)}").get(prompt_id)
 
 
 def wait_prompt(cfg, prompt_id, timeout=1800):
@@ -282,35 +881,34 @@ def wait_prompt(cfg, prompt_id, timeout=1800):
                 raise RuntimeError(execution_error(entry))
             return entry
         time.sleep(1.0)
-    raise RuntimeError("等待 ComfyUI 逾時")
+    raise RuntimeError("انتهت مهلة انتظار ComfyUI")
 
 
 def execution_error(entry):
     for name, msg in entry["status"].get("messages", []):
         if name == "execution_error":
             return f"{msg.get('node_type')}: {msg.get('exception_message', '').strip()}"
-    return "ComfyUI 執行失敗"
+    return "تعذّر التنفيذ في ComfyUI"
 
 
 def comfy_download(cfg, fileinfo, dest):
-    q = urllib.parse.urlencode({"filename": fileinfo["filename"], "subfolder": fileinfo.get("subfolder", ""),
-                                "type": fileinfo.get("type", "output")})
-    with urllib.request.urlopen(cfg["comfy_url"].rstrip("/") + "/view?" + q, timeout=600) as r, open(dest, "wb") as f:
+    base = validate_http_url(cfg["comfy_url"], loopback_only=True).rstrip("/")
+    q = urllib.parse.urlencode({
+        "filename": fileinfo["filename"],
+        "subfolder": fileinfo.get("subfolder", ""),
+        "type": fileinfo.get("type", "output"),
+    })
+    with urllib.request.urlopen(base + "/view?" + q, timeout=600) as r, open(dest, "wb") as f:
         shutil.copyfileobj(r, f)
 
 
 # ---------------------------------------------------------------- progress monitor (stdlib websocket)
 
 class Monitor(threading.Thread):
-    """Listens to ComfyUI's websocket so jobs can show their stage, step and a time estimate.
-
-    Prompts are queued with this client id, so ComfyUI sends their progress events here.
-    """
-
     def __init__(self):
         super().__init__(daemon=True)
         self.client_id = "h3toybox-" + uuid.uuid4().hex[:8]
-        self.state = {}          # prompt_id -> live state
+        self.state = {}
         self.connected = False
         self.mutex = threading.Lock()
 
@@ -324,16 +922,19 @@ class Monitor(threading.Thread):
             time.sleep(3)
 
     def listen(self, comfy_url):
-        u = urllib.parse.urlparse(comfy_url)
+        validated = validate_http_url(comfy_url, loopback_only=True)
+        u = urllib.parse.urlparse(validated)
         host, port = u.hostname, u.port or (443 if u.scheme == "https" else 80)
         sock = socket.create_connection((host, port), timeout=30)
         if u.scheme == "https":
             import ssl
             sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
         key = base64.b64encode(os.urandom(16)).decode()
-        sock.sendall((f"GET {u.path.rstrip('/')}/ws?clientId={self.client_id} HTTP/1.1\r\nHost: {host}:{port}\r\n"
-                      f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                      "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+        sock.sendall((
+            f"GET {u.path.rstrip('/')}/ws?clientId={self.client_id} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+            f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode())
         head = b""
         while b"\r\n\r\n" not in head:
             chunk = sock.recv(1024)
@@ -369,7 +970,7 @@ class Monitor(threading.Thread):
                 payload = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
             if opcode == 8:
                 raise ConnectionError("websocket closed")
-            if opcode == 9:  # ping -> masked pong
+            if opcode == 9:
                 m = os.urandom(4)
                 sock.sendall(bytes([0x8A, 0x80 | len(payload)]) + m + bytes(c ^ m[i % 4] for i, c in enumerate(payload)))
             elif opcode == 1:
@@ -413,7 +1014,6 @@ class Monitor(threading.Thread):
 
 MONITOR = Monitor()
 
-# Defaults measured on an RTX 5090 at 1664x928, 124 frames, 6 low + 6 high SelfLift steps.
 REF_WORK = 1664 * 928 * 124
 DEFAULT_STATS = {"pre": 12.0, "low_step": 3.4, "high_step": 8.9, "transition": 1.6, "post": 16.0,
                  "rewrite": 25.0, "runs": 0}
@@ -425,7 +1025,7 @@ def work_of(job):
 
 def scales(job):
     r = work_of(job) / REF_WORK
-    return r ** 1.0, r ** 1.25  # linear parts (load/decode), attention-ish parts (sampling)
+    return r ** 1.0, r ** 1.25
 
 
 def sampler_steps(job):
@@ -435,7 +1035,6 @@ def sampler_steps(job):
 
 
 def estimate(job, st, stats):
-    """Returns (stage, percent 0-100, eta seconds or None)."""
     lin, att = scales(job)
     n_low, n_high = sampler_steps(job)
     pre = stats["pre"] * lin
@@ -480,7 +1079,6 @@ def estimate(job, st, stats):
 
 
 def learn(job, st):
-    """Fold a finished job's measured stage times into stats.json (exponential moving average)."""
     steps = st.get("steps") or []
     if not st.get("started") or len(steps) < 3:
         return
@@ -521,7 +1119,6 @@ def probe_video(path):
 
 
 def video_frames(path, count):
-    """Sample frames uniformly like post_vllm.sample_video; returns [(timestamp, PIL.Image)]."""
     duration, fps, *_ = probe_video(path)
     last = max(0.0, duration - max(0.1, 1 / fps if fps > 0 else 0.1))
     if fps > 0:
@@ -543,7 +1140,6 @@ def video_frames(path, count):
 
 
 def last_frame(path):
-    """The final decodable frame of a video."""
     frame = None
     with av.open(str(path)) as c:
         stream = c.streams.video[0]
@@ -552,21 +1148,26 @@ def last_frame(path):
         for f in c.decode(stream):
             frame = f
     if frame is None:
-        raise ValueError("讀不到延伸影片的最後一格")
+        raise ValueError("تعذّرت قراءة آخر إطار من الفيديو")
     return frame.to_image()
 
 
 def add_asset(cfg, filename, body, folder=None):
-    ext = Path(filename).suffix.lower()
+    clean_name = Path(filename).name
+    ext = Path(clean_name).suffix.lower()
     kind = "image" if ext in IMAGE_EXT else "video" if ext in VIDEO_EXT else "audio" if ext in AUDIO_EXT else None
     if kind is None:
-        raise ValueError(f"不支援的檔案格式：{ext}")
+        raise ValueError(f"صيغة الملف غير مدعومة: {ext}")
+    if folder:
+        require_safe_id(folder, "معرّف المجلد")
     asset_id = uuid.uuid4().hex[:10]
-    LIBRARY.mkdir(exist_ok=True)
+    LIBRARY.mkdir(parents=True, exist_ok=True)
     stored = LIBRARY / f"{asset_id}{ext}"
     stored.write_bytes(body)
-    item = {"id": asset_id, "name": Path(filename).name, "kind": kind, "file": stored.name,
-            "comfy_name": f"h3fe_{asset_id}{ext}", "created": time.time(), "folder": folder or None}
+    item = {
+        "id": asset_id, "name": clean_name, "kind": kind, "file": stored.name,
+        "comfy_name": f"h3fe_{asset_id}{ext}", "created": time.time(), "folder": folder or None,
+    }
     thumb = LIBRARY / f"{asset_id}_thumb.jpg"
     if kind == "image":
         with Image.open(stored) as im:
@@ -584,7 +1185,9 @@ def add_asset(cfg, filename, body, folder=None):
             im.thumbnail((360, 360))
             im.save(thumb, quality=85)
             item["thumb"] = thumb.name
-    shutil.copyfile(stored, Path(cfg["comfy_input_dir"]) / item["comfy_name"])
+    inp = Path(cfg["comfy_input_dir"])
+    inp.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(stored, inp / item["comfy_name"])
     with lock:
         index = library_index()
         index.insert(0, item)
@@ -595,17 +1198,20 @@ def add_asset(cfg, filename, body, folder=None):
 def add_output_to_library(cfg, job_id, folder=None):
     job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == job_id), None)
     if not job or job.get("status") != "done":
-        raise ValueError("這個工作還沒有完成的影片")
-    if job.get("image"):
-        # 🎬 變成影片 and ＋加入素材庫 on the same picture must not stack up copies in the library
+        raise ValueError("لم يكتمل هذا العمل بعد")
+    if job.get("image") or job.get("local_image"):
         known = next((i for i in library_index() if i.get("from_job") == job_id), None)
         if known:
             return known
-        tmp = OUTPUTS / f"_lib_{job_id}.png"
-        comfy_download(cfg, job["image"], tmp)
-        body = tmp.read_bytes()
-        tmp.unlink(missing_ok=True)
-        item = add_asset(cfg, job["image"]["filename"], body, folder)
+        if job.get("local_image"):
+            src = safe_child(OUTPUTS, job["local_image"])
+            body, name = src.read_bytes(), src.name
+        else:
+            tmp = OUTPUTS / f"_lib_{require_safe_id(job_id)}.png"
+            comfy_download(cfg, job["image"], tmp)
+            body, name = tmp.read_bytes(), job["image"]["filename"]
+            tmp.unlink(missing_ok=True)
+        item = add_asset(cfg, name, body, folder)
         with lock:
             index = library_index()
             for i in index:
@@ -614,10 +1220,10 @@ def add_output_to_library(cfg, job_id, folder=None):
             save_json(LIBRARY / "library.json", index)
         return dict(item, from_job=job_id)
     if job.get("full_video"):
-        body, name = (OUTPUTS / job["full_video"]).read_bytes(), job["full_video"]
+        body, name = safe_child(OUTPUTS, job["full_video"]).read_bytes(), job["full_video"]
     else:
         v = job["video"]
-        tmp = OUTPUTS / f"_lib_{job_id}.mp4"
+        tmp = OUTPUTS / f"_lib_{require_safe_id(job_id)}.mp4"
         comfy_download(cfg, v, tmp)
         body, name = tmp.read_bytes(), v["filename"]
         tmp.unlink(missing_ok=True)
@@ -625,6 +1231,7 @@ def add_output_to_library(cfg, job_id, folder=None):
 
 
 def delete_asset(cfg, asset_id):
+    require_safe_id(asset_id, "معرّف العنصر")
     with lock:
         index = library_index()
         item = next((i for i in index if i["id"] == asset_id), None)
@@ -639,37 +1246,41 @@ def delete_asset(cfg, asset_id):
 
 
 def folder_action(b):
-    """Create / rename / delete a library folder. Deleting a folder moves its assets back to the top level."""
     with lock:
         folders = load_json(FOLDERS_PATH, [])
         act = b.get("action")
         if act == "create":
-            name = (b.get("name") or "").strip() or "新資料夾"
+            name = (b.get("name") or "").strip() or "مجلد جديد"
             folders.append({"id": uuid.uuid4().hex[:8], "name": name[:40], "created": time.time()})
         elif act == "rename":
+            fid = require_safe_id(b.get("id"), "معرّف المجلد")
             for f in folders:
-                if f["id"] == b.get("id"):
+                if f["id"] == fid:
                     f["name"] = ((b.get("name") or "").strip() or f["name"])[:40]
         elif act == "delete":
-            folders = [f for f in folders if f["id"] != b.get("id")]
+            fid = require_safe_id(b.get("id"), "معرّف المجلد")
+            folders = [f for f in folders if f["id"] != fid]
             index = library_index()
             for item in index:
-                if item.get("folder") == b.get("id"):
+                if item.get("folder") == fid:
                     item["folder"] = None
             save_json(LIBRARY / "library.json", index)
         else:
-            raise ValueError("未知的資料夾動作")
+            raise ValueError("إجراء مجلد غير معروف")
         save_json(FOLDERS_PATH, folders)
         return folders
 
 
 def move_assets(ids, folder):
+    if folder:
+        require_safe_id(folder, "معرّف المجلد")
+    id_set = set(ids or [])
     with lock:
         if folder and folder not in {f["id"] for f in load_json(FOLDERS_PATH, [])}:
-            raise ValueError("資料夾不存在")
+            raise ValueError("المجلد غير موجود")
         index = library_index()
         for item in index:
-            if item["id"] in ids:
+            if item["id"] in id_set:
                 item["folder"] = folder or None
         save_json(LIBRARY / "library.json", index)
         return index
@@ -680,17 +1291,11 @@ def move_assets(ids, folder):
 def asset(asset_id):
     item = next((i for i in library_index() if i["id"] == asset_id), None)
     if item is None:
-        raise ValueError("素材已經不在素材庫裡了")
+        raise ValueError("العنصر غير موجود في المكتبة")
     return item
 
 
 def resolve_mentions(text, tray):
-    """Map @圖片N mentions (N = position among tray items of that kind) to compact H3 tags.
-
-    The extension source video is not a reference, so it is skipped when numbering.
-    Only mentioned assets are used, numbered by first mention, like H3Easy's per-segment binding.
-    Returns (text_with_tags, {"image": [...], "video": [...], "audio": [...]}).
-    """
     index = {i["id"]: i for i in library_index()}
     by_kind = {"image": [], "video": [], "audio": []}
     for entry in tray:
@@ -701,11 +1306,12 @@ def resolve_mentions(text, tray):
     assigned = {}
 
     def repl(m):
-        kind = MENTION_KIND[m.group(1).lower() if m.group(1).isascii() else m.group(1)]
+        raw_k = m.group(1)
+        kind = MENTION_KIND[raw_k.lower() if raw_k.isascii() else raw_k]
         n = int(m.group(2))
         pool = by_kind[kind]
         if not 1 <= n <= len(pool):
-            raise ValueError(f"找不到參考素材 {m.group(0)}")
+            raise ValueError(f"لا يوجد عنصر مرجعي مطابق للإشارة {m.group(0)}")
         key = (kind, n)
         if key not in assigned:
             chosen[kind].append(pool[n - 1])
@@ -716,32 +1322,29 @@ def resolve_mentions(text, tray):
 
 
 def extend_source(req):
-    """The tray video marked for extension (ref mode only), or None."""
     if req.get("mode", "ref") != "ref":
         return None
     marked = [t for t in req.get("tray", []) if t.get("extend")]
     if len(marked) > 1:
-        raise ValueError("一次只能標記一支影片作為延伸")
+        raise ValueError("يُسمح بتمديد فيديو واحد في المرة الواحدة")
     if not marked:
         return None
     item = asset(marked[0]["id"])
     if item["kind"] != "video":
-        raise ValueError("只有影片可以標記為延伸")
+        raise ValueError("يُمدّد الفيديو فقط")
     return item
 
 
 def extend_last_frame(cfg, src):
-    """Save the source's last frame into ComfyUI's input folder; the new clip continues from it."""
     name = f"h3t_last_{src['id']}.jpg"
     path = Path(cfg["comfy_input_dir"]) / name
     if not path.exists():
         last_frame(LIBRARY / src["file"]).convert("RGB").save(path, quality=95)
-    return {"id": f"last_{src['id']}", "name": "延伸來源最後一格", "kind": "image", "comfy_name": name,
-            "path": str(path), "extend_frame": True}
+    return {"id": f"last_{src['id']}", "name": "آخر إطار من الفيديو الممدّد", "kind": "image",
+            "comfy_name": name, "path": str(path), "extend_frame": True}
 
 
 def collect(cfg, req, text):
-    """Resolve the request into (tagged_text, chosen media, task, extend source)."""
     mode = req.get("mode", "ref")
     if mode == "ref":
         tagged, chosen = resolve_mentions(text, req.get("tray", []))
@@ -753,12 +1356,12 @@ def collect(cfg, req, text):
     if mode == "frames":
         first, last = req.get("first_id"), req.get("last_id")
         if not first and not last:
-            raise ValueError("頭尾格模式至少要放一張首格或尾格")
+            raise ValueError("أضف إطار البداية أو النهاية على الأقل")
         for asset_id in (first, last):
             if asset_id:
                 item = asset(asset_id)
                 if item["kind"] != "image":
-                    raise ValueError("首格與尾格必須是圖片")
+                    raise ValueError("إطارا البداية والنهاية يجب أن يكونا صورتين")
                 chosen["image"].append(item)
         task = "FL2VA" if first and last else "I2VA" if first else "L2VA"
         return text, chosen, task, None
@@ -769,6 +1372,62 @@ def media_path(item):
     return Path(item["path"]) if item.get("path") else LIBRARY / item["file"]
 
 
+# ---------------------------------------------------------------- face lock (lazy OpenCV)
+
+def _lock_original_face(gen_path, ref_path):
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return False
+    if not (gen_path and ref_path and os.path.isfile(gen_path) and os.path.isfile(ref_path)):
+        return False
+    try:
+        with Image.open(gen_path) as g_im:
+            gen_pil = ImageOps.exif_transpose(g_im).convert("RGB")
+        with Image.open(ref_path) as r_im:
+            ref_pil = ImageOps.exif_transpose(r_im).convert("RGB")
+        gw, gh = gen_pil.size
+        ref_pil = ref_pil.resize((gw, gh), Image.Resampling.LANCZOS)
+        gen_rgb = np.array(gen_pil)
+        ref_rgb = np.array(ref_pil)
+        cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        detector = cv2.CascadeClassifier(cascade_path)
+        if detector.empty():
+            return False
+        gen_gray = cv2.cvtColor(gen_rgb, cv2.COLOR_RGB2GRAY)
+        faces = detector.detectMultiScale(gen_gray, scaleFactor=1.1, minNeighbors=5, minSize=(48, 48))
+        if len(faces) == 0:
+            ref_gray = cv2.cvtColor(ref_rgb, cv2.COLOR_RGB2GRAY)
+            faces = detector.detectMultiScale(ref_gray, scaleFactor=1.1, minNeighbors=5, minSize=(48, 48))
+        if len(faces) == 0:
+            return False
+        x, y, fw, fh = max(faces, key=lambda b: b[2] * b[3])
+        cx, cy = int(x + fw * 0.5), int(y + fh * 0.5)
+        rx, ry = max(8, int(fw * 0.44)), max(8, int(fh * 0.50))
+        x0, y0 = max(0, cx - rx), max(0, cy - ry)
+        x1, y1 = min(gw, cx + rx), min(gh, cy + ry)
+        gen_lab = cv2.cvtColor(gen_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+        ref_lab = cv2.cvtColor(ref_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+        for ch in range(3):
+            g_roi, r_roi = gen_lab[y0:y1, x0:x1, ch], ref_lab[y0:y1, x0:x1, ch]
+            g_mean, g_std = float(g_roi.mean()), float(g_roi.std()) + 1e-5
+            r_mean, r_std = float(r_roi.mean()), float(r_roi.std()) + 1e-5
+            scale = np.clip(g_std / r_std, 0.75, 1.35)
+            ref_lab[y0:y1, x0:x1, ch] = np.clip((r_roi - r_mean) * scale + g_mean, 0, 255)
+        ref_matched = cv2.cvtColor(ref_lab.astype(np.uint8), cv2.COLOR_LAB2RGB).astype(np.float32)
+        mask = np.zeros((gh, gw), dtype=np.float32)
+        cv2.ellipse(mask, (cx, cy), (rx, ry), 0, 0, 360, 1.0, -1)
+        k = max(15, (min(fw, fh) // 3) | 1)
+        mask = cv2.GaussianBlur(mask, (k, k), 0)[:, :, None]
+        blended = ref_matched * mask + gen_rgb.astype(np.float32) * (1.0 - mask)
+        Image.fromarray(np.clip(blended, 0, 255).astype(np.uint8), mode="RGB").save(gen_path)
+        return True
+    except Exception as e:
+        LOG.warning("Face lock skipped: %s", e)
+        return False
+
+
 # ---------------------------------------------------------------- prompt rewriting
 
 def load_skills(cfg):
@@ -776,7 +1435,7 @@ def load_skills(cfg):
     base = Path(cfg["skills_dir"])
     if base.is_dir():
         for d in sorted(base.iterdir()):
-            if (d / "SKILL.md").is_file():
+            if SAFE_ID_RE.match(d.name) and (d / "SKILL.md").is_file():
                 skills.append({"id": d.name, "title": SKILL_NAMES.get(d.name, d.name)})
     return skills
 
@@ -784,9 +1443,10 @@ def load_skills(cfg):
 def skill_text(cfg, skill_id):
     if not skill_id:
         return ""
-    path = Path(cfg["skills_dir"]) / skill_id / "SKILL.md"
-    if path.parent.parent != Path(cfg["skills_dir"]) or not path.is_file():
-        raise ValueError(f"找不到導演 Skill：{skill_id}")
+    sid = require_safe_id(skill_id, "معرّف أسلوب الإخراج")
+    path = safe_child(Path(cfg["skills_dir"]), f"{sid}/SKILL.md")
+    if not path.is_file():
+        raise ValueError(f"تعذّر العثور على أسلوب الإخراج: {sid}")
     return re.sub(r"^---\n.*?\n---\n", "", path.read_text(encoding="utf-8"), flags=re.S).strip()
 
 
@@ -799,7 +1459,6 @@ def pad_square(im, side):
 
 
 def alignment_line(task, duration, last_shot=1):
-    """The fixed first line the base guide requires for keyframe tasks (section 2.1)."""
     end = f"{duration:.2f}"
     if task == "I2VA":
         return "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
@@ -818,12 +1477,6 @@ REF_SECTIONS = ("subject_definitions", "summary", "retention_analysis", "detaile
 
 
 def normalize_base(text, task, duration):
-    """Bring the rewriter's answer into the base guide's format.
-
-    The rewriter was trained on Ref2VA, so for T2VA/I2VA/FL2VA/L2VA it sometimes answers in the
-    six Ref2VA sections. Keep its description, map <Subject N> back to plain words, and rebuild the
-    alignment line, which is formulaic anyway.
-    """
     text = re.sub(r"^```\w*\n|\n```$", "", text.strip())
     keys = "|".join(REF_SECTIONS + BASE_SECTIONS[:1])
     parts = {}
@@ -832,7 +1485,7 @@ def normalize_base(text, task, duration):
     body = parts.get("integrated_multimodal_description") or parts.get("detailed_description")
     if not body:
         body = text
-        for line in text.splitlines():  # drop a stray alignment line; it is rebuilt below
+        for line in text.splitlines():
             if line.startswith(("How the reference pictures", "For the target video")):
                 body = text.replace(line, "", 1).strip()
     subjects = {}
@@ -851,26 +1504,19 @@ def normalize_base(text, task, duration):
 
 
 def raw_prompt(text, task, duration, chosen, src):
-    """Final prompt when the rewriter is off."""
     if task == "Ref2VA":
         if src:
             k = len(chosen["image"])
-            text += (f"\n<Picture {k}> is the last frame of the previous clip; the video continues directly from it.")
+            text += f"\n<Picture {k}> is the last frame of the previous clip; the video continues directly from it."
         return text
     head = alignment_line(task, duration)
     return (head + "\n\n" if head else "") + text
 
 
 def rewrite_message(cfg, tagged_text, chosen, task, duration, skill_id, src):
-    """The rewriter's input as (system text, user parts), parts = [("text", str) | ("image", PIL.Image)].
-
-    Order and wording follow post_vllm.build_messages, so every backend sees the same message.
-    """
     rw = cfg["rewriter"]
     side = int(rw["image_side"])
-    names = ({"Subject": "主体", "Picture": "图片", "Video": "视频", "Audio": "音频"}
-             if re.search(r"[㐀-鿿]", tagged_text) else
-             {"Subject": "subject ", "Picture": "image ", "Video": "video ", "Audio": "audio "})
+    names = {"Subject": "subject ", "Picture": "image ", "Video": "video ", "Audio": "audio "}
     original = re.sub(r"<(Subject|Picture|Video|Audio)\s+(\d+)>", lambda m: names[m[1]] + m[2], tagged_text.strip())
 
     text = f"Target video duration: {duration:.6f} seconds.\n"
@@ -907,7 +1553,7 @@ def rewrite_message(cfg, tagged_text, chosen, task, duration, skill_id, src):
     for kind in ("image", "video", "audio"):
         for i, item in enumerate(chosen[kind], start=1):
             label = f"<{LABEL[kind]} {i}>"
-            text += f"{CHINESE_NAME[kind]}{i} / reference {kind} {i}: {label}."
+            text += f"reference {MEDIA_NAME[kind]} {i}: {label}."
             if kind == "image":
                 with Image.open(media_path(item)) as im:
                     parts += [("text", text), ("image", pad_square(im, side))]
@@ -936,7 +1582,7 @@ def jpeg_b64(im):
 
 
 def rewrite_local(cfg, system, parts, job_id):
-    """ComfyUI TextGenerate with the quantized H3 rewriter: raw Qwen3.5 chat text + vision images."""
+    ensure_engine_vram(cfg, "h3")
     rw = cfg["rewriter"]
     body = "".join(p if kind == "text" else VISION for kind, p in parts)
     raw = (f"<|im_start|>system\n{system}<|im_end|>\n"
@@ -955,12 +1601,14 @@ def rewrite_local(cfg, system, parts, job_id):
         else:
             wf[f"b{n}"] = {"class_type": "ImageBatch", "inputs": {"image1": batch, "image2": [f"i{n}", 0]}}
             batch = [f"b{n}", 0]
-    gen = {"clip": ["1", 0], "prompt": raw, "max_length": int(rw["max_length"]),
-           "sampling_mode": "on", "sampling_mode.temperature": float(rw["temperature"]),
-           "sampling_mode.top_k": int(rw["top_k"]), "sampling_mode.top_p": float(rw["top_p"]),
-           "sampling_mode.min_p": 0.0, "sampling_mode.repetition_penalty": 1.0,
-           "sampling_mode.seed": random.randint(0, 2**31 - 1), "sampling_mode.presence_penalty": 0.0,
-           "thinking": bool(rw["thinking"]), "use_default_template": True, "mtp": rw["mtp"]}
+    gen = {
+        "clip": ["1", 0], "prompt": raw, "max_length": int(rw["max_length"]),
+        "sampling_mode": "on", "sampling_mode.temperature": float(rw["temperature"]),
+        "sampling_mode.top_k": int(rw["top_k"]), "sampling_mode.top_p": float(rw["top_p"]),
+        "sampling_mode.min_p": 0.0, "sampling_mode.repetition_penalty": 1.0,
+        "sampling_mode.seed": random.randint(0, 2**31 - 1), "sampling_mode.presence_penalty": 0.0,
+        "thinking": bool(rw["thinking"]), "use_default_template": True, "mtp": rw["mtp"],
+    }
     if batch:
         gen["image"] = batch
     wf["2"] = {"class_type": "TextGenerate", "inputs": gen}
@@ -971,18 +1619,17 @@ def rewrite_local(cfg, system, parts, job_id):
         for name in names:
             (inp / name).unlink(missing_ok=True)
     if cfg.get("free_after_rewrite"):
-        try:
-            comfy(cfg, "/free", {"unload_models": True, "free_memory": True})
-        except Exception:
-            pass
+        free_vram(cfg)
     return "".join(entry["outputs"].get("3", {}).get("text", [])).strip()
 
 
 def http_json(url, payload=None, headers=None, timeout=600, retries=2):
-    """JSON request; transient server errors (500/502/503, common on free Gemini/Gemma tiers) are retried."""
+    validate_http_url(url)
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST" if data else "GET",
-                                 headers={"Content-Type": "application/json", **(headers or {})})
+    req = urllib.request.Request(
+        url, data=data, method="POST" if data else "GET",
+        headers={"Content-Type": "application/json", **(headers or {})},
+    )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)
@@ -993,15 +1640,15 @@ def http_json(url, payload=None, headers=None, timeout=600, retries=2):
         detail = e.read().decode("utf-8", "replace")
         try:
             parsed = json.loads(detail)
-            if isinstance(parsed, list) and parsed:  # Google's OpenAI-compatible endpoint wraps errors in a list
+            if isinstance(parsed, list) and parsed:
                 parsed = parsed[0]
             err = parsed.get("error", detail)
             detail = err.get("message", err) if isinstance(err, dict) else err
         except (ValueError, AttributeError):
             pass
-        raise RuntimeError(f"HTTP {e.code}：{str(detail)[:600]}")
+        raise RuntimeError(f"HTTP {e.code}: {str(detail)[:600]}")
     except urllib.error.URLError as e:
-        raise RuntimeError(f"連不上端點：{e.reason}")
+        raise RuntimeError(f"تعذّر الاتصال بالنقطة الطرفية: {e.reason}")
 
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -1009,43 +1656,61 @@ GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 def rewrite_gemini(gm, rw, system, parts, max_tokens=None):
     if not gm.get("api_key"):
-        raise ValueError("還沒有填 Gemini API 金鑰")
+        raise ValueError("أدخل مفتاح Gemini API أولًا")
     model = (gm.get("model") or "gemini-3.8-flash").strip()
-    contents = [{"text": p} if kind == "text" else {"inline_data": {"mime_type": "image/jpeg", "data": jpeg_b64(p)}}
-                for kind, p in parts]
-    payload = {"contents": [{"role": "user", "parts": contents}],
-               "generationConfig": {"temperature": float(rw["temperature"]), "topP": float(rw["top_p"]),
-                                    "maxOutputTokens": int(max_tokens or rw["max_length"])}}
+    contents = [
+        {"text": p} if kind == "text" else {"inline_data": {"mime_type": "image/jpeg", "data": jpeg_b64(p)}}
+        for kind, p in parts
+    ]
+    payload = {
+        "contents": [{"role": "user", "parts": contents}],
+        "generationConfig": {
+            "temperature": float(rw["temperature"]),
+            "topP": float(rw["top_p"]),
+            "maxOutputTokens": int(max_tokens or rw["max_length"]),
+        },
+    }
     if system:
         payload["system_instruction"] = {"parts": [{"text": system}]}
-    out = http_json(f"{GEMINI_BASE}/models/{urllib.parse.quote(model)}:generateContent", payload,
-                    {"x-goog-api-key": gm["api_key"]})
+    out = http_json(
+        f"{GEMINI_BASE}/models/{urllib.parse.quote(model)}:generateContent",
+        payload,
+        {"x-goog-api-key": gm["api_key"]},
+    )
     try:
         return "".join(p.get("text", "") for p in out["candidates"][0]["content"]["parts"] if not p.get("thought")).strip()
     except (KeyError, IndexError):
-        raise RuntimeError("Gemini 沒有回傳內容：" + json.dumps(out, ensure_ascii=False)[:400])
+        raise RuntimeError("لم يُرجع Gemini أي محتوى")
 
 
 def openai_url(base):
     base = (base or "").strip().rstrip("/")
     if not base:
-        raise ValueError("還沒有填 OpenAI 相容端點網址")
+        raise ValueError("أدخل رابط نقطة OpenAI المتوافقة أولًا")
+    validate_http_url(base)
     return base if base.endswith("/chat/completions") else base + "/chat/completions"
 
 
 def rewrite_openai(oa, rw, system, parts, max_tokens=None):
-    content = [{"type": "text", "text": p} if kind == "text" else
-               {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + jpeg_b64(p)}} for kind, p in parts]
+    content = [
+        {"type": "text", "text": p} if kind == "text" else
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + jpeg_b64(p)}}
+        for kind, p in parts
+    ]
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": content}]
-    payload = {"model": (oa.get("model") or "").strip() or "default", "messages": messages,
-               "temperature": float(rw["temperature"]), "top_p": float(rw["top_p"]),
-               "max_tokens": int(max_tokens or rw["max_length"])}
+    payload = {
+        "model": (oa.get("model") or "").strip() or "default",
+        "messages": messages,
+        "temperature": float(rw["temperature"]),
+        "top_p": float(rw["top_p"]),
+        "max_tokens": int(max_tokens or rw["max_length"]),
+    }
     headers = {"Authorization": "Bearer " + oa["api_key"]} if oa.get("api_key") else {}
     out = http_json(openai_url(oa.get("base_url")), payload, headers)
     try:
         text = out["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
-        raise RuntimeError("端點沒有回傳內容：" + json.dumps(out, ensure_ascii=False)[:400])
+        raise RuntimeError("لم تُرجع النقطة الطرفية أي محتوى")
     if isinstance(text, list):
         text = "".join(c.get("text", "") for c in text)
     return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
@@ -1076,13 +1741,9 @@ def rewrite(cfg, req):
 
 
 def test_rewriter(cfg, body):
-    """Settings' 驗證 button: a tiny POST to the chosen endpoint, plus its model list when it offers one.
-
-    An empty api_key in the form means "keep the stored key" (the browser never receives stored keys).
-    """
     provider = body.get("provider")
     if provider not in ("gemini", "openai"):
-        raise ValueError("本地小模型不需要驗證")
+        raise ValueError("النموذج المحلي لا يحتاج إلى تحقق")
     conf = dict(cfg["rewriter"].get(provider, {}))
     conf.update({k: v for k, v in (body.get("conf") or {}).items() if v not in ("", None)})
     rw = dict(cfg["rewriter"], temperature=0.2, top_p=0.9)
@@ -1108,14 +1769,13 @@ def test_rewriter(cfg, body):
     return {"ok": True, "reply": reply[:80], "ms": int((time.time() - t0) * 1000), "models": models}
 
 
-# ---------------------------------------------------------------- video generation
+# ---------------------------------------------------------------- video generation (MiniMax H3)
 
 def round32(x):
     return max(32, int(round(x / 32)) * 32)
 
 
 def dims(aspect, resolution, auto_size=None):
-    """aspect "auto" follows auto_size (first frame / extension source) and falls back to 16:9."""
     short = int(resolution.rstrip("pP"))
     if aspect == "auto" and auto_size:
         a, b = auto_size
@@ -1133,35 +1793,37 @@ def ffmpeg_exe():
         import imageio_ffmpeg
         return imageio_ffmpeg.get_ffmpeg_exe()
     except ImportError:
-        raise RuntimeError("找不到 ffmpeg：延伸影片需要 ffmpeg")
+        raise RuntimeError("تعذّر العثور على ffmpeg اللازم لتمديد الفيديو")
 
 
 def conform(src_path, dest, width, height, has_audio, tail=None):
-    """Re-encode (the tail of) a video at 24 fps and the generation size, always with a stereo track."""
     cmd = [ffmpeg_exe(), "-y", "-loglevel", "error"]
     if tail:
         cmd += ["-sseof", f"-{tail}"]
     cmd += ["-i", str(src_path)]
     if not has_audio:
         cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
-    cmd += ["-vf", f"fps={FPS},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1",
-            "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-shortest",
-            "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(dest)]
+    cmd += [
+        "-vf", f"fps={FPS},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1",
+        "-map", "0:v:0", "-map", "0:a:0" if has_audio else "1:a:0", "-shortest",
+        "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(dest),
+    ]
     subprocess.run(cmd, check=True, capture_output=True)
 
 
 def join_clips(first, second, dest):
-    cmd = [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), "-filter_complex",
-           "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
-           "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
-           "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "17", "-preset", "veryfast",
-           "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest)]
+    cmd = [
+        ffmpeg_exe(), "-y", "-loglevel", "error", "-i", str(first), "-i", str(second), "-filter_complex",
+        "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=channel_layouts=stereo[a1];"
+        "[0:v][a0][1:v][a1]concat=n=2:v=1:a=1[v][a]",
+        "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "17", "-preset", "veryfast",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(dest),
+    ]
     subprocess.run(cmd, check=True, capture_output=True)
 
 
 def bypass(wf, node_id, port="model"):
-    """Remove a pass-through node and wire its consumers to its input."""
     upstream = wf[node_id]["inputs"][port]
     for other in wf.values():
         for k, v in other["inputs"].items():
@@ -1172,7 +1834,6 @@ def bypass(wf, node_id, port="model"):
 
 def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
     wf = json.loads(TEMPLATE_PATH.read_text(encoding="utf-8"))
-    # preview-only nodes are not needed behind a web frontend
     for node_id in ("329", "401"):
         if node_id in wf:
             bypass(wf, node_id)
@@ -1182,7 +1843,7 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
 
     if task == "Ref2VA":
         ref = wf[N_COND]["inputs"]
-        for k in [k for k in ref if k.startswith("ref_") and "." in k]:  # autogrow slots only
+        for k in [k for k in ref if k.startswith("ref_") and "." in k]:
             del ref[k]
         for i, item in enumerate(chosen["image"]):
             wf[f"ri{i}"] = {"class_type": "LoadImage", "inputs": {"image": item["comfy_name"]}}
@@ -1198,16 +1859,20 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
             ref[f"ref_audios.ref_audio_{i}"] = [f"ra{i}", 0]
         ref["prompt"] = final_text
         ref["width"], ref["height"] = width, height
-    else:  # T2VA / I2VA / FL2VA / L2VA share the stock image-to-video conditioning
+    else:
         old = wf[N_COND]["inputs"]
-        node = {"clip": [N_CLIP, 0], "vae": [N_VAE, 0], "prompt": final_text, "width": width, "height": height,
-                "length": old["length"]}
+        node = {
+            "clip": [N_CLIP, 0], "vae": [N_VAE, 0], "prompt": final_text,
+            "width": width, "height": height, "length": old["length"],
+        }
         frames = chosen["image"]
         slots = {"I2VA": ["first_frame"], "FL2VA": ["first_frame", "last_frame"], "L2VA": ["last_frame"]}.get(task, [])
         for i, (slot, item) in enumerate(zip(slots, frames)):
             wf[f"kf{i}"] = {"class_type": "LoadImage", "inputs": {"image": item["comfy_name"]}}
-            wf[f"ks{i}"] = {"class_type": "ImageScale", "inputs": {"image": [f"kf{i}", 0], "upscale_method": "lanczos",
-                                                                    "width": width, "height": height, "crop": "center"}}
+            wf[f"ks{i}"] = {"class_type": "ImageScale", "inputs": {
+                "image": [f"kf{i}", 0], "upscale_method": "lanczos",
+                "width": width, "height": height, "crop": "center",
+            }}
             node[slot] = [f"ks{i}", 0]
         wf[N_COND] = {"class_type": "MiniMaxH3ImageToVideo", "inputs": node}
 
@@ -1218,22 +1883,25 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
     wf[N_SAMPLER]["inputs"]["seed"] = int(seed) if seed not in (None, "", -1) else random.randint(0, 2**48)
 
     images, audio = [N_DECODE, 0], [N_ADECODE, 0]
-    if src_job:  # pin the source tail into the head of the clip, then cut the pinned frames off again
+    if src_job:
         ext = cfg["extend"]
         wf["ev"] = {"class_type": "LoadVideo", "inputs": {"file": src_job["tail_name"]}}
         wf["ec"] = {"class_type": "GetVideoComponents", "inputs": {"video": ["ev", 0]}}
         wf["mc"] = {"class_type": "MiniMaxH3MotionContext", "inputs": {
             "conditioning": [N_BRIDGE, 0], "vae": [N_VAE, 0], "latent": [N_COND, 1],
             "context_length": str(ext["context_length"]), "audio_context_length": int(ext["audio_context_length"]),
-            "context_frames": ["ec", 0], "audio_vae": [N_AVAE, 0], "context_audio": ["ec", 1]}}
+            "context_frames": ["ec", 0], "audio_vae": [N_AVAE, 0], "context_audio": ["ec", 1],
+        }}
         wf[N_SAMPLER]["inputs"]["positive"] = ["mc", 0]
         wf["mt"] = {"class_type": "MiniMaxH3MotionContextTrim", "inputs": {
-            "images": images, "trim_frames": ["mc", 1], "audio": audio, "fps": float(FPS), "match_tail": True}}
+            "images": images, "trim_frames": ["mc", 1], "audio": audio, "fps": float(FPS), "match_tail": True,
+        }}
         images, audio = ["mt", 0], ["mt", 1]
 
     wf["cv"] = {"class_type": "CreateVideo", "inputs": {"images": images, "audio": audio, "fps": float(FPS)}}
-    wf["sv"] = {"class_type": "SaveVideo", "inputs": {"video": ["cv", 0], "filename_prefix": "H3Toybox/h3t",
-                                                      "format": "mp4", "format.codec": "h264"}}
+    wf["sv"] = {"class_type": "SaveVideo", "inputs": {
+        "video": ["cv", 0], "filename_prefix": "H3Toybox/h3t", "format": "mp4", "format.codec": "h264",
+    }}
 
     intensity = req.get("intensity", "off")
     mult = cfg["intensity_multipliers"].get(intensity)
@@ -1241,7 +1909,7 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
         node = wf.get(node_id)
         if node is None:
             continue
-        if mult is None:  # intensity off: bypass by rewiring consumers to this LoRA's input model
+        if mult is None:
             bypass(wf, node_id)
         else:
             node["inputs"]["strength_model"] = round(node["inputs"]["strength_model"] * mult, 4)
@@ -1249,9 +1917,10 @@ def build_generate(cfg, final_text, chosen, task, req, size, src_job=None):
 
 
 def generate(cfg, req):
+    ensure_engine_vram(cfg, "h3")
     mode = req.get("mode", "ref")
     if mode not in ("ref", "frames", "text"):
-        raise ValueError("未知的模式")
+        raise ValueError("وضع غير معروف")
     duration = float(req["seconds"])
     tagged, chosen, task, src = collect(cfg, req, req["prompt"])
     final_text = req.get("final_prompt") or raw_prompt(tagged, task, duration, chosen, src)
@@ -1273,16 +1942,20 @@ def generate(cfg, req):
         src_job = {"tail_name": tail}
     wf, seed = build_generate(cfg, final_text, chosen, task, req, size, src_job)
     prompt_id = queue_prompt(cfg, wf)
-    job = {"id": prompt_id, "created": time.time(), "status": "queued", "mode": mode, "task": task,
-           "prompt": req["prompt"], "final_prompt": final_text, "seed": seed, "aspect": req["aspect"],
-           "resolution": req["resolution"], "width": size[0], "height": size[1], "seconds": req["seconds"],
-           "intensity": req.get("intensity", "off"), "skill": req.get("skill") or "", "tray": req.get("tray", []),
-           "first_id": req.get("first_id"), "last_id": req.get("last_id"),
-           "fast": bool(req.get("fast", True)), "steps": wf[N_SCHED]["inputs"]["steps"],
-           "transition_step": wf[N_SAMPLER]["inputs"]["transition_step"]}
+    job = {
+        "id": prompt_id, "created": time.time(), "status": "queued", "mode": mode, "task": task,
+        "prompt": req["prompt"], "final_prompt": final_text, "seed": seed, "aspect": req["aspect"],
+        "resolution": req["resolution"], "width": size[0], "height": size[1], "seconds": req["seconds"],
+        "intensity": req.get("intensity", "off"), "skill": req.get("skill") or "", "tray": req.get("tray", []),
+        "first_id": req.get("first_id"), "last_id": req.get("last_id"),
+        "fast": bool(req.get("fast", True)), "steps": wf[N_SCHED]["inputs"]["steps"],
+        "transition_step": wf[N_SAMPLER]["inputs"]["transition_step"],
+    }
     if src:
-        job["extend"] = {"source_id": src["id"], "source_name": src["name"], "tail": src_job["tail_name"],
-                         "has_audio": src.get("has_audio", False)}
+        job["extend"] = {
+            "source_id": src["id"], "source_name": src["name"],
+            "tail": src_job["tail_name"], "has_audio": src.get("has_audio", False),
+        }
     with lock:
         jobs = load_json(JOBS_PATH, [])
         jobs.insert(0, job)
@@ -1290,10 +1963,398 @@ def generate(cfg, req):
     return job
 
 
-# ---------------------------------------------------------------- 🖼 picture generation (Qwen-Image 2.1)
+# ---------------------------------------------------------------- FLUX.2 Klein 9B & Enhance (safe features from Reem)
+
+def _resolve_flux_size(ref_item, size_label):
+    preset = FLUX_SIZES.get(size_label)
+    if preset:
+        return int(preset[0]), int(preset[1])
+    if size_label == "نفس أبعاد الصورة" and ref_item:
+        p = media_path(ref_item)
+        if p.is_file():
+            with Image.open(p) as im:
+                iw, ih = ImageOps.exif_transpose(im).size
+            scale = min(1536 / max(iw, ih), 1.0)
+            return max(256, round(iw * scale / 16) * 16), max(256, round(ih * scale / 16) * 16)
+    return 832, 1216
+
+
+def _resolve_seed(seed):
+    if seed in (None, "", -1):
+        return random.randint(0, 2**31 - 1)
+    try:
+        val = int(seed)
+    except (TypeError, ValueError):
+        return random.randint(0, 2**31 - 1)
+    return val if val > 0 else random.randint(0, 2**31 - 1)
+
+
+def _apply_flux_upscale(wf, src_ref, upscale_mode, has_upscaler):
+    if upscale_mode == "تكبير سريع":
+        wf["up1"] = {"class_type": "ImageScaleBy", "inputs": {
+            "image": src_ref, "upscale_method": "lanczos", "scale_by": 1.5,
+        }}
+        wf[N_IMG_SAVE]["inputs"]["images"] = ["up1", 0]
+        return "تكبير سريع"
+    if upscale_mode in ("تكبير ذكي مضاعف", "تكبير فائق"):
+        if has_upscaler:
+            wf["up1"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": UPSCALE_MODEL_NAME}}
+            wf["up2"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["up1", 0], "image": src_ref}}
+            if upscale_mode == "تكبير ذكي مضاعف":
+                wf["up3"] = {"class_type": "ImageScaleBy", "inputs": {
+                    "image": ["up2", 0], "upscale_method": "lanczos", "scale_by": 0.5,
+                }}
+                wf[N_IMG_SAVE]["inputs"]["images"] = ["up3", 0]
+                return "تكبير ذكي مضاعف"
+            wf[N_IMG_SAVE]["inputs"]["images"] = ["up2", 0]
+            return "تكبير فائق"
+        scale = 2.0 if upscale_mode == "تكبير ذكي مضاعف" else 3.0
+        wf["up1"] = {"class_type": "ImageScaleBy", "inputs": {
+            "image": src_ref, "upscale_method": "lanczos", "scale_by": scale,
+        }}
+        wf[N_IMG_SAVE]["inputs"]["images"] = ["up1", 0]
+        return f"تكبير {scale:g}×"
+    return "بدون"
+
+
+def _flux_subject_phrase(has_ref):
+    return (
+        "the exact same person from the reference image, same face, same hair, same body proportions"
+        if has_ref else
+        "a 22-year-old Saudi woman, long straight black hair to mid-back, fair skin, hazel eyes, light makeup, proportionate build"
+    )
+
+
+def build_flux_klein_graph(cfg, req, ref_item=None):
+    submode = req.get("submode") or "new"
+    if submode not in ("new", "edit", "custom"):
+        raise ValueError("وضع FLUX غير معروف")
+
+    if submode == "new":
+        pose = str(req.get("pose") or FLUX_POSES[0]["value"]).strip()
+        outfit = str(req.get("outfit") or FLUX_OUTFITS[0]["value"]).strip()
+        place = str(req.get("place") or FLUX_PLACES[0]["value"]).strip()
+        extra = str(req.get("desc") or "").strip()
+        prompt = f"Realistic natural phone photo of {_flux_subject_phrase(bool(ref_item))}. {pose}, wearing {outfit}, {place}. {extra}".strip()
+        preserve_pose = False
+        face_lock = bool(req.get("face_lock", False) and ref_item)
+    elif submode == "edit":
+        if not ref_item:
+            raise ValueError("أضف صورة مرجعية لتغيير الملابس")
+        outfit = str(req.get("outfit") or "").strip()
+        if not outfit:
+            raise ValueError("أدخل وصف الملابس الجديدة")
+        extra = str(req.get("desc") or "").strip()
+        prompt = (
+            f"Edit this photo of {_flux_subject_phrase(True)}: keep face, pose, lighting and background exactly. "
+            f"Change only the outfit to {outfit}. Photorealistic, natural light. {extra}"
+        ).strip()
+        preserve_pose = True
+        face_lock = bool(req.get("face_lock", True))
+    else:
+        prompt = str(req.get("prompt") or "").strip()
+        if not prompt:
+            raise ValueError("اكتب الوصف المطلوب أولًا")
+        preserve_pose = bool(req.get("preserve_pose", False))
+        face_lock = bool(req.get("face_lock", False) and ref_item)
+
+    size_label = str(req.get("flux_size") or "نفس أبعاد الصورة")
+    w, h = _resolve_flux_size(ref_item, size_label)
+    used_seed = _resolve_seed(req.get("seed"))
+    quality = str(req.get("quality") or "سريع")
+    if quality not in FLUX_MODES:
+        quality = "سريع"
+    is_hq = quality == "جودة عالية"
+    is_balanced = quality == "متوازن"
+
+    realistic_lora = max(0.0, min(1.0, float(req.get("realistic_lora", 0.5) or 0.0)))
+    extra_lora = str(req.get("extra_lora") or "").strip()
+    extra_lora_str = max(0.0, min(1.5, float(req.get("extra_lora_str", 0.0) or 0.0)))
+    has_realistic = realistic_lora > 0 and (models_dir(cfg, "loras") / FLUX_REALISTIC_LORA).is_file()
+
+    installed_loras = set(list_lora_files(cfg))
+    if extra_lora and extra_lora != "بدون" and extra_lora in installed_loras and extra_lora_str > 0:
+        has_extra = True
+    else:
+        has_extra = False
+    any_lora = has_realistic or has_extra
+
+    diff_dir = models_dir(cfg, "diffusion_models")
+    if is_hq:
+        unet_name, model_label = FLUX_BASE_MODEL, "Base 9B"
+    elif quality == "سريع" and not any_lora and (diff_dir / FLUX_KV_MODEL).is_file():
+        unet_name, model_label = FLUX_KV_MODEL, "Klein KV"
+    else:
+        unet_name, model_label = FLUX_FAST_MODEL, "Klein 9B"
+
+    steps_ov = int(req.get("steps_ov") or 0)
+    cfg_ov = float(req.get("cfg_ov") or 0.0)
+    steps = max(1, min(50, steps_ov)) if steps_ov > 0 else (28 if is_hq else (8 if is_balanced else 6))
+    cfg_val = max(0.5, min(12.0, cfg_ov)) if cfg_ov > 0 else (4.5 if is_hq else 1.0)
+    guidance_val = max(0.5, min(5.0, float(req.get("guidance", 1.0) or 1.0)))
+    batch = max(1, min(4, int(req.get("batch_size", 1) or 1)))
+    sampler = str(req.get("sampler") or "euler")
+    if sampler not in ("euler", "euler_ancestral", "dpmpp_2m"):
+        sampler = "euler"
+    scheduler = str(req.get("scheduler") or "تلقائي")
+    if scheduler not in ("simple", "beta", "sgm_uniform", "normal"):
+        scheduler = "beta" if is_hq else "simple"
+
+    auto_enhance = bool(req.get("auto_enhance", True))
+    final_prompt = prompt
+    if auto_enhance and FLUX_QUALITY_SUFFIX not in final_prompt:
+        final_prompt = f"{final_prompt}, {FLUX_QUALITY_SUFFIX}"
+    if has_realistic and "srx_detail" not in final_prompt:
+        final_prompt = f"{final_prompt}, srx_detail"
+    neg_text = str(req.get("neg_prompt") or "").strip() or FLUX_DEFAULT_NEGATIVE
+
+    wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name, "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": FLUX_CLIP_MODEL, "type": "flux2"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": FLUX_VAE_MODEL}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": final_prompt, "clip": ["2", 0]}},
+        "5": {"class_type": "FluxGuidance", "inputs": {"conditioning": ["4", 0], "guidance": guidance_val}},
+        "6": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": w, "height": h, "batch_size": batch}},
+        "14": {"class_type": "CLIPTextEncode", "inputs": {"text": neg_text, "clip": ["2", 0]}},
+        N_IMG_SAMPLER: {
+            "class_type": "KSampler",
+            "inputs": {
+                "model": ["1", 0],
+                "positive": ["5", 0],
+                "negative": ["14", 0] if is_hq else ["4", 0],
+                "latent_image": ["6", 0],
+                "seed": used_seed,
+                "steps": steps,
+                "cfg": cfg_val,
+                "sampler_name": sampler,
+                "scheduler": scheduler,
+                "denoise": 1.0,
+            },
+        },
+        "10": {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["3", 0]}},
+        N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["10", 0], "filename_prefix": "H3Toybox/flux"}},
+    }
+
+    model_ref = ["1", 0]
+    if has_realistic:
+        wf["21"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": model_ref, "lora_name": FLUX_REALISTIC_LORA, "strength_model": realistic_lora,
+        }}
+        model_ref = ["21", 0]
+    if has_extra:
+        wf["23"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": model_ref, "lora_name": extra_lora, "strength_model": extra_lora_str,
+        }}
+        model_ref = ["23", 0]
+    wf[N_IMG_SAMPLER]["inputs"]["model"] = model_ref
+
+    if ref_item:
+        wf["7"] = {"class_type": "LoadImage", "inputs": {"image": ref_item["comfy_name"]}}
+        wf["8"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["7", 0], "vae": ["3", 0]}}
+        wf["12"] = {"class_type": "ReferenceLatent", "inputs": {"conditioning": ["5", 0], "latent": ["8", 0]}}
+        if preserve_pose:
+            wf[N_IMG_SAMPLER]["inputs"]["positive"] = ["12", 0]
+        else:
+            wf["18"] = {"class_type": "ConditioningSetTimestepRange", "inputs": {
+                "conditioning": ["5", 0], "start": 0.0, "end": 0.25,
+            }}
+            wf["19"] = {"class_type": "ConditioningSetTimestepRange", "inputs": {
+                "conditioning": ["12", 0], "start": 0.25, "end": 1.0,
+            }}
+            wf["20"] = {"class_type": "ConditioningCombine", "inputs": {
+                "conditioning_1": ["18", 0], "conditioning_2": ["19", 0],
+            }}
+            wf[N_IMG_SAMPLER]["inputs"]["positive"] = ["20", 0]
+
+    upscale_mode = str(req.get("upscale") or "بدون")
+    has_upscaler = (models_dir(cfg, "upscale_models") / UPSCALE_MODEL_NAME).is_file()
+    applied_up = _apply_flux_upscale(wf, ["10", 0], upscale_mode, has_upscaler)
+
+    meta = {
+        "prompt": prompt,
+        "final_prompt": final_prompt,
+        "width": w, "height": h,
+        "seed": used_seed,
+        "steps": steps,
+        "model_label": model_label,
+        "upscale": applied_up,
+        "face_lock": face_lock,
+        "realistic_lora": realistic_lora if has_realistic else 0.0,
+        "task": {"new": "FLUX-New", "edit": "FLUX-Edit", "custom": "FLUX-Free"}[submode],
+        "submode": submode,
+        "batch_size": batch,
+    }
+    return wf, meta
+
+
+def build_enhance_graph(cfg, ref_item, req):
+    if not ref_item:
+        raise ValueError("أضف صورة من المكتبة لتحسينها")
+    with Image.open(media_path(ref_item)) as im:
+        iw, ih = ImageOps.exif_transpose(im).size
+    scale_mode = str(req.get("scale_mode") or "تحسين ذكي مضاعف")
+    if scale_mode == "تحسين فائق رباعي":
+        mult = 4
+    elif scale_mode == "تحسين ذكي مضاعف":
+        mult = 2
+    else:
+        mult = 1
+    refine = bool(req.get("refine", False))
+    denoise = max(0.10, min(0.45, float(req.get("denoise", 0.22) or 0.22)))
+    face_lock = bool(req.get("face_lock", True) and refine)
+    has_upscaler = (models_dir(cfg, "upscale_models") / UPSCALE_MODEL_NAME).is_file()
+
+    wf = {"7": {"class_type": "LoadImage", "inputs": {"image": ref_item["comfy_name"]}}}
+    if refine:
+        sc = min(1536 / max(iw, ih), 1.0)
+        rw = max(256, round(iw * sc / 16) * 16)
+        rh = max(256, round(ih * sc / 16) * 16)
+        used_seed = _resolve_seed(req.get("seed"))
+        prompt = (
+            "Enhance photo quality, ultra sharp natural details, clean skin texture, "
+            "realistic lighting, preserve exact face and composition, high resolution photograph"
+        )
+        wf["22"] = {"class_type": "ImageScale", "inputs": {
+            "image": ["7", 0], "upscale_method": "lanczos", "width": rw, "height": rh, "crop": "disabled",
+        }}
+        wf["1"] = {"class_type": "UNETLoader", "inputs": {"unet_name": FLUX_FAST_MODEL, "weight_dtype": "default"}}
+        wf["2"] = {"class_type": "CLIPLoader", "inputs": {"clip_name": FLUX_CLIP_MODEL, "type": "flux2"}}
+        wf["3"] = {"class_type": "VAELoader", "inputs": {"vae_name": FLUX_VAE_MODEL}}
+        wf["4"] = {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}}
+        wf["5"] = {"class_type": "FluxGuidance", "inputs": {"conditioning": ["4", 0], "guidance": 1.0}}
+        wf["8"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["22", 0], "vae": ["3", 0]}}
+        wf[N_IMG_SAMPLER] = {"class_type": "KSampler", "inputs": {
+            "model": ["1", 0], "positive": ["5", 0], "negative": ["4", 0],
+            "latent_image": ["8", 0], "seed": used_seed, "steps": 6, "cfg": 1.0,
+            "sampler_name": "euler", "scheduler": "simple", "denoise": denoise,
+        }}
+        wf["10"] = {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["3", 0]}}
+        src_img = ["10", 0]
+        bw, bh, steps = rw, rh, 6
+        model_label = "Klein 9B + UltraSharp" if has_upscaler else "Klein 9B"
+    else:
+        src_img = ["7", 0]
+        bw, bh, used_seed, steps = iw, ih, -1, 0
+        prompt = f"تحسين صورة: {scale_mode}"
+        model_label = "4x-UltraSharp" if has_upscaler else "Lanczos"
+
+    if has_upscaler:
+        wf["up1"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": UPSCALE_MODEL_NAME}}
+        wf["up2"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["up1", 0], "image": src_img}}
+        if mult == 4:
+            final_img = ["up2", 0]
+        elif mult == 2:
+            wf["up3"] = {"class_type": "ImageScaleBy", "inputs": {
+                "image": ["up2", 0], "upscale_method": "lanczos", "scale_by": 0.5,
+            }}
+            final_img = ["up3", 0]
+        else:
+            wf["up3"] = {"class_type": "ImageScaleBy", "inputs": {
+                "image": ["up2", 0], "upscale_method": "lanczos", "scale_by": 0.25,
+            }}
+            final_img = ["up3", 0]
+    else:
+        wf["up1"] = {"class_type": "ImageScaleBy", "inputs": {
+            "image": src_img, "upscale_method": "lanczos", "scale_by": float(mult),
+        }}
+        final_img = ["up1", 0]
+
+    wf[N_IMG_SAVE] = {"class_type": "SaveImage", "inputs": {"images": final_img, "filename_prefix": "H3Toybox/enh"}}
+    meta = {
+        "prompt": prompt, "final_prompt": prompt,
+        "width": bw * mult, "height": bh * mult, "seed": used_seed, "steps": steps,
+        "model_label": model_label, "upscale": scale_mode, "face_lock": face_lock,
+    }
+    return wf, meta
+
+
+def build_upscale_graph(cfg, comfy_name):
+    has_upscaler = (models_dir(cfg, "upscale_models") / UPSCALE_MODEL_NAME).is_file()
+    wf = {"7": {"class_type": "LoadImage", "inputs": {"image": comfy_name}}}
+    if has_upscaler:
+        wf["up1"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": UPSCALE_MODEL_NAME}}
+        wf["up2"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["up1", 0], "image": ["7", 0]}}
+        wf["up3"] = {"class_type": "ImageScaleBy", "inputs": {
+            "image": ["up2", 0], "upscale_method": "lanczos", "scale_by": 0.5,
+        }}
+        final_img = ["up3", 0]
+        label = "4x-UltraSharp"
+    else:
+        wf["up1"] = {"class_type": "ImageScaleBy", "inputs": {
+            "image": ["7", 0], "upscale_method": "lanczos", "scale_by": 2.0,
+        }}
+        final_img = ["up1", 0]
+        label = "Lanczos"
+    wf[N_IMG_SAVE] = {"class_type": "SaveImage", "inputs": {"images": final_img, "filename_prefix": "H3Toybox/up"}}
+    return wf, label
+
+
+def generate_enhance(cfg, req):
+    tray = req.get("tray") or []
+    ref_id = req.get("ref_id") or (tray[0]["id"] if tray else None)
+    if not ref_id:
+        raise ValueError("أضف صورة من المكتبة لتحسينها")
+    ref_item = asset(ref_id)
+    if ref_item["kind"] != "image":
+        raise ValueError("يجب اختيار صورة للتحسين")
+    if req.get("refine"):
+        ensure_engine_vram(cfg, "flux")
+    wf, meta = build_enhance_graph(cfg, ref_item, req)
+    prompt_id = queue_prompt(cfg, wf)
+    job = {
+        "id": prompt_id, "created": time.time(), "status": "queued", "mode": "image",
+        "engine": "enhance", "task": "Enhance",
+        "prompt": meta["prompt"], "final_prompt": meta["final_prompt"],
+        "seed": meta["seed"], "width": meta["width"], "height": meta["height"],
+        "steps": meta["steps"], "model_label": meta["model_label"],
+        "upscale": meta["upscale"], "face_lock": meta["face_lock"],
+        "ref_asset_id": ref_item["id"], "tray": [{"id": ref_item["id"], "use_audio": False, "extend": False}],
+        "refs": [ref_item["comfy_name"]],
+    }
+    with lock:
+        jobs = load_json(JOBS_PATH, [])
+        jobs.insert(0, job)
+        save_json(JOBS_PATH, jobs)
+    return job
+
+
+def upscale_job(cfg, job_id):
+    job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == job_id), None)
+    if not job or job.get("status") != "done" or not (job.get("image") or job.get("local_image")):
+        raise ValueError("لا توجد صورة مكتملة لرفع دقتها")
+    OUTPUTS.mkdir(parents=True, exist_ok=True)
+    if job.get("local_image"):
+        src = safe_child(OUTPUTS, job["local_image"])
+    else:
+        src = OUTPUTS / f"_up_{require_safe_id(job_id)}.png"
+        comfy_download(cfg, job["image"], src)
+    with Image.open(src) as im:
+        iw, ih = ImageOps.exif_transpose(im).size
+    comfy_name = f"h3t_up_{uuid.uuid4().hex[:10]}.png"
+    inp = Path(cfg["comfy_input_dir"])
+    inp.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, inp / comfy_name)
+    wf, label = build_upscale_graph(cfg, comfy_name)
+    prompt_id = queue_prompt(cfg, wf)
+    new_job = {
+        "id": prompt_id, "created": time.time(), "status": "queued", "mode": "image",
+        "engine": "upscale", "task": "Upscale",
+        "prompt": "رفع الدقة ×2", "final_prompt": "رفع الدقة ×2",
+        "seed": -1, "width": iw * 2, "height": ih * 2, "steps": 0,
+        "model_label": label, "upscale": "تكبير ذكي مضاعف",
+        "face_lock": False, "ref_asset_id": job.get("ref_asset_id"),
+        "tray": job.get("tray", []), "refs": [],
+    }
+    with lock:
+        jobs = load_json(JOBS_PATH, [])
+        jobs.insert(0, new_job)
+        save_json(JOBS_PATH, jobs)
+    return new_job
+
+
+# ---------------------------------------------------------------- picture generation (FLUX / P-H3 / Qwen)
 
 def image_dims(aspect, size_key, refs):
-    """Picture size from the long-side button; aspect "auto" follows the first reference (1:1 without one)."""
     long_side = IMAGE_SIZES.get(size_key, 1344)
     if aspect == "auto":
         a, b = (refs[0]["width"], refs[0]["height"]) if refs and refs[0].get("width") else (1, 1)
@@ -1303,11 +2364,7 @@ def image_dims(aspect, size_key, refs):
     return round32(w), round32(h)
 
 
-def image_refs(req, text):
-    """Reference pictures for Qwen and the prompt with @圖片N turned into Qwen's own tags.
-
-    Qwen's official edit spec: with two or more inputs the prompt must name them <image1>, <image2> ...;
-    with a single input it must not tag it at all. Without any @ mention every tray picture is used, in order."""
+def image_refs(req, text, engine):
     index = {i["id"]: i for i in library_index()}
     tray = [t for t in req.get("tray", []) if index.get(t["id"], {}).get("kind") == "image"]
     if MENTION_RE.search(text):
@@ -1316,103 +2373,100 @@ def image_refs(req, text):
     else:
         tagged, refs = text, [index[t["id"]] for t in tray]
     if len(refs) > 9:
-        raise ValueError("參考圖最多 9 張")
-    if ph3_mode(load_config()):  # P-H3 reads <Picture N> itself, up to 8 pictures (image_1 = the one edited)
+        raise ValueError("الحد الأقصى للصور المرجعية 9 صور")
+    if engine == "ph3":
         if len(refs) > 8:
-            raise ValueError("P-H3 編輯最多 8 張圖（第 1 張是要改的那張）")
+            raise ValueError("يدعم P-H3-Image حتى 8 صور مرجعية")
         return tagged, refs
     if len(refs) == 1:
-        word = "图片" if re.search(r"[㐀-鿿]", tagged) else "the image"
-        tagged = re.sub(r"<Picture\s+1>", word, tagged)
+        tagged = re.sub(r"<Picture\s+1>", "the image", tagged)
     else:
         tagged = re.sub(r"<Picture\s+(\d+)>", r"<image\1>", tagged)
     return tagged, refs
 
 
 def ph3_mode(cfg):
-    return cfg["image"].get("engine", "qwen") == "ph3"
+    return cfg["image"].get("engine", "flux") == "ph3"
 
 
 def ph3_graph(cfg, prompt, w, h, refs, seed):
-    """PrunaAI's p-h3-image_lora_* workflows: the LoRA bypass-loaded on the H3 model, SigmaShift 1/1, the 8-step
-    grid, BasicGuider, euler. Same node ids as the Qwen graph for the encoder, sampler and saver."""
     p = cfg["image"]["ph3"]
-    g = {"iu": {"class_type": "UNETLoader", "inputs": {"unet_name": p["unet"], "weight_dtype": "default"}},
-         "ilo": {"class_type": "LoraLoaderBypassModelOnly", "inputs": {"model": ["iu", 0], "lora_name": p["lora"],
-                                                                       "strength_model": 1.0}},
-         "ish": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["ilo", 0], "shift_video": 1.0, "shift_audio": 1.0}},
-         "il": {"class_type": "CLIPLoader", "inputs": {"clip_name": p["clip"], "type": "minimax", "device": "default"}},
-         "iv": {"class_type": "VAELoader", "inputs": {"vae_name": p["vae"]}},
-         N_IMG_ENC: {"class_type": "PH3ImageConditioning", "inputs": {"clip": ["il", 0], "vae": ["iv", 0], "prompt": prompt,
-                                                                      "width": w, "height": h}},
-         "ig": {"class_type": "BasicGuider", "inputs": {"model": ["ish", 0], "conditioning": [N_IMG_ENC, 0]}},
-         "in": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
-         "is": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
-         "im": {"class_type": "ManualSigmas", "inputs": {"sigmas": p["sigmas"]}},
-         N_IMG_SAMPLER: {"class_type": "SamplerCustomAdvanced", "inputs": {
-             "noise": ["in", 0], "guider": ["ig", 0], "sampler": ["is", 0], "sigmas": ["im", 0],
-             "latent_image": [N_IMG_ENC, 1]}},
-         "id": {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["iv", 0]}},
-         N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["id", 0], "filename_prefix": "H3Toybox/img"}}}
-    for i, item in enumerate(refs, 1):  # image_1 is the picture edited, the rest are references, in order
+    g = {
+        "iu": {"class_type": "UNETLoader", "inputs": {"unet_name": p["unet"], "weight_dtype": "default"}},
+        "ilo": {"class_type": "LoraLoaderBypassModelOnly", "inputs": {"model": ["iu", 0], "lora_name": p["lora"], "strength_model": 1.0}},
+        "ish": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["ilo", 0], "shift_video": 1.0, "shift_audio": 1.0}},
+        "il": {"class_type": "CLIPLoader", "inputs": {"clip_name": p["clip"], "type": "minimax", "device": "default"}},
+        "iv": {"class_type": "VAELoader", "inputs": {"vae_name": p["vae"]}},
+        N_IMG_ENC: {"class_type": "PH3ImageConditioning", "inputs": {"clip": ["il", 0], "vae": ["iv", 0], "prompt": prompt, "width": w, "height": h}},
+        "ig": {"class_type": "BasicGuider", "inputs": {"model": ["ish", 0], "conditioning": [N_IMG_ENC, 0]}},
+        "in": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
+        "is": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
+        "im": {"class_type": "ManualSigmas", "inputs": {"sigmas": p["sigmas"]}},
+        N_IMG_SAMPLER: {"class_type": "SamplerCustomAdvanced", "inputs": {
+            "noise": ["in", 0], "guider": ["ig", 0], "sampler": ["is", 0], "sigmas": ["im", 0],
+            "latent_image": [N_IMG_ENC, 1],
+        }},
+        "id": {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["iv", 0]}},
+        N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["id", 0], "filename_prefix": "H3Toybox/img"}},
+    }
+    for i, item in enumerate(refs, 1):
         g[f"ir{i}"] = {"class_type": "LoadImage", "inputs": {"image": item["comfy_name"]}}
         g[N_IMG_ENC]["inputs"][f"images.image_{i}"] = [f"ir{i}", 0]
     return g
 
 
-def image_graph(cfg, prompt, w, h, refs, seed):
-    if ph3_mode(cfg):
+def image_graph(cfg, prompt, w, h, refs, seed, engine):
+    if engine == "ph3":
         return ph3_graph(cfg, prompt, w, h, refs, seed)
     im = cfg["image"]
-    g = {"iu": {"class_type": "UNETLoader", "inputs": {"unet_name": im["unet"], "weight_dtype": "default"}},
-         "ic": {"class_type": "QwenImage21Cache", "inputs": {"model": ["iu", 0], "device": "auto", "dtype": "default"}},
-         "il": {"class_type": "CLIPLoader", "inputs": {"clip_name": im["clip"], "type": "qwen_image", "device": "default"}},
-         "iv": {"class_type": "VAELoader", "inputs": {"vae_name": im["vae"]}},
-         N_IMG_ENC: {"class_type": "TextEncodeQwenImage21", "inputs": {"clip": ["il", 0], "prompt": prompt,
-                                                                      "negative_prompt": "", "resolution": 1024,
-                                                                      "vae": ["iv", 0]}},
-         "ie": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
-         N_IMG_SAMPLER: {"class_type": "KSampler", "inputs": {
-             "model": ["ic", 0], "positive": [N_IMG_ENC, 0], "negative": [N_IMG_ENC, 1], "latent_image": ["ie", 0],
-             "seed": seed, "steps": int(im["steps"]), "cfg": float(im["cfg"]), "sampler_name": "euler",
-             "scheduler": "simple", "denoise": 1.0}},
-         "id": {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["iv", 0]}},
-         N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["id", 0], "filename_prefix": "H3Toybox/img"}}}
-    for i, item in enumerate(refs, 1):  # the encoder's dynamic input: slot N must carry reference N
+    g = {
+        "iu": {"class_type": "UNETLoader", "inputs": {"unet_name": im["unet"], "weight_dtype": "default"}},
+        "ic": {"class_type": "QwenImage21Cache", "inputs": {"model": ["iu", 0], "device": "auto", "dtype": "default"}},
+        "il": {"class_type": "CLIPLoader", "inputs": {"clip_name": im["clip"], "type": "qwen_image", "device": "default"}},
+        "iv": {"class_type": "VAELoader", "inputs": {"vae_name": im["vae"]}},
+        N_IMG_ENC: {"class_type": "TextEncodeQwenImage21", "inputs": {
+            "clip": ["il", 0], "prompt": prompt, "negative_prompt": "", "resolution": 1024, "vae": ["iv", 0],
+        }},
+        "ie": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+        N_IMG_SAMPLER: {"class_type": "KSampler", "inputs": {
+            "model": ["ic", 0], "positive": [N_IMG_ENC, 0], "negative": [N_IMG_ENC, 1], "latent_image": ["ie", 0],
+            "seed": seed, "steps": int(im["steps"]), "cfg": float(im["cfg"]), "sampler_name": "euler",
+            "scheduler": "simple", "denoise": 1.0,
+        }},
+        "id": {"class_type": "VAEDecode", "inputs": {"samples": [N_IMG_SAMPLER, 0], "vae": ["iv", 0]}},
+        N_IMG_SAVE: {"class_type": "SaveImage", "inputs": {"images": ["id", 0], "filename_prefix": "H3Toybox/img"}},
+    }
+    for i, item in enumerate(refs, 1):
         g[f"ir{i}"] = {"class_type": "LoadImage", "inputs": {"image": item["comfy_name"]}}
         g[N_IMG_ENC]["inputs"][f"images.image_{i}"] = [f"ir{i}", 0]
     return g
 
 
 def check_image_wiring(entry, refs):
-    """Read back the graph ComfyUI really ran. A LoadImage that exists but is not wired into the encoder's
-    dynamic `images` input passes every other check and silently turns an edit into plain text-to-image."""
     ran = (entry.get("prompt") or [None, None, {}])[2]
     enc = ran.get(N_IMG_ENC, {})
     for i, item in enumerate(refs, 1):
         link = enc.get("inputs", {}).get(f"images.image_{i}")
         src = ran.get(link[0], {}) if isinstance(link, list) else {}
         if src.get("class_type") != "LoadImage" or src.get("inputs", {}).get("image") != item["comfy_name"]:
-            return f"參考圖第 {i} 張沒有接進 {enc.get('class_type', '編碼節點')} 的 images.image_{i}"
+            return f"لم تُربط الصورة المرجعية {i} بالعقدة {enc.get('class_type', 'الترميز')} في images.image_{i}"
     return None
 
 
 def rewrite_image_prompt(cfg, tagged, refs):
-    """Optional: rewrite with Qwen-Image's official rewriter spec (remote providers only; the local 9B is
-    trained for H3 video prompts, not pictures). The spec answers in JSON; only the prompt goes to Qwen."""
     rw = cfg["rewriter"]
     provider = rw.get("provider", "local")
     if provider not in ("gemini", "openai"):
-        raise ValueError("圖片的提示詞改寫要用 Gemini 或 OpenAI 端點（本地 9B 是影片專用的改寫模型）")
-    spec = Path(cfg["image"]["ph3"]["spec"] if ph3_mode(cfg) else cfg["image"]["spec_edit" if refs else "spec_t2i"]
-                ).read_text(encoding="utf-8")
+        raise ValueError("إعادة صياغة وصف الصور تحتاج إلى Gemini أو نقطة OpenAI متوافقة")
+    is_ph3 = ph3_mode(cfg)
+    spec = Path(cfg["image"]["ph3"]["spec"] if is_ph3 else cfg["image"]["spec_edit" if refs else "spec_t2i"]).read_text(encoding="utf-8")
     system = spec + "\n\nReturn only the final rewritten prompt, nothing else."
     parts = [("text", f"User input: {tagged}\nNumber of input images: {len(refs)}")]
     for i, item in enumerate(refs, 1):
         with Image.open(media_path(item)) as im:
             im = ImageOps.exif_transpose(im).convert("RGB")
-            im.thumbnail((int(rw["image_side"]),) * 2)  # keep its real shape: the spec reads the ratio off it
-            parts += [("text", f"<Picture {i}>:" if ph3_mode(cfg) else f"<image{i}>:"), ("image", im)]
+            im.thumbnail((int(rw["image_side"]),) * 2)
+            parts += [("text", f"<Picture {i}>:" if is_ph3 else f"<image{i}>:"), ("image", im)]
     out = (rewrite_gemini(rw["gemini"], rw, system, parts) if provider == "gemini"
            else rewrite_openai(rw["openai"], rw, system, parts))
     out = re.sub(r"^```\w*\n|\n```$", "", out.strip())
@@ -1427,22 +2481,52 @@ def rewrite_image_prompt(cfg, tagged, refs):
 
 
 def generate_image(cfg, req):
+    engine = req.get("engine") or cfg["image"].get("engine", "flux")
+    if engine == "flux":
+        ensure_engine_vram(cfg, "flux")
+        tray = req.get("tray") or []
+        ref_id = req.get("ref_id") or next(
+            (t["id"] for t in tray if asset(t["id"])["kind"] == "image"), None
+        )
+        ref_item = asset(ref_id) if ref_id else None
+        wf, meta = build_flux_klein_graph(cfg, req, ref_item)
+        prompt_id = queue_prompt(cfg, wf)
+        job = {
+            "id": prompt_id, "created": time.time(), "status": "queued", "mode": "image",
+            "engine": "flux", "task": meta["task"], "submode": meta["submode"],
+            "prompt": meta["prompt"], "final_prompt": meta["final_prompt"],
+            "seed": meta["seed"], "width": meta["width"], "height": meta["height"],
+            "steps": meta["steps"], "model_label": meta["model_label"],
+            "upscale": meta["upscale"], "face_lock": meta["face_lock"],
+            "realistic_lora": meta["realistic_lora"], "batch_size": meta["batch_size"],
+            "ref_asset_id": ref_item["id"] if ref_item else None,
+            "tray": [{"id": ref_item["id"], "use_audio": False, "extend": False}] if ref_item else [],
+            "refs": [ref_item["comfy_name"]] if ref_item else [],
+        }
+        with lock:
+            jobs = load_json(JOBS_PATH, [])
+            jobs.insert(0, job)
+            save_json(JOBS_PATH, jobs)
+        return job
+
     if not req.get("prompt", "").strip():
-        raise ValueError("請先寫一段描述喔")
-    if not cfg["image"].get("installed", True):  # Colab: the picture models are an optional download
-        raise ValueError("這台還沒有安裝生圖模型：回到 Colab 第 ② 格勾選「INSTALL_IMAGE」再執行一次，然後重跑 ③")
-    tagged, refs = image_refs(req, req["prompt"])
+        raise ValueError("اكتب وصف الصورة أولًا")
+    if engine == "ph3" and not cfg["image"].get("ph3_installed", cfg["image"].get("installed", True)):
+        raise ValueError("نماذج P-H3-Image غير مثبّتة؛ فعّل خيار تثبيتها في الخلية ② ثم أعد التشغيل")
+    ensure_engine_vram(cfg, "h3")
+    tagged, refs = image_refs(req, req["prompt"], engine)
     final_text = req.get("final_prompt") or tagged
     w, h = image_dims(req.get("aspect", "auto"), req.get("image_size", "1.3K"), refs)
-    seed = req.get("seed")
-    seed = int(seed) if seed not in (None, "", -1) else random.randint(0, 2**48)
-    prompt_id = queue_prompt(cfg, image_graph(cfg, final_text, w, h, refs, seed))
-    job = {"id": prompt_id, "created": time.time(), "status": "queued", "mode": "image",
-           "task": "Edit" if refs else "T2I", "prompt": req["prompt"], "final_prompt": final_text, "seed": seed,
-           "aspect": req.get("aspect", "auto"), "image_size": req.get("image_size", "1.3K"), "width": w, "height": h,
-           "tray": req.get("tray", []), "refs": [r["comfy_name"] for r in refs],
-           "engine": cfg["image"].get("engine", "qwen"),
-           "steps": 8 if ph3_mode(cfg) else int(cfg["image"]["steps"])}
+    seed = _resolve_seed(req.get("seed"))
+    prompt_id = queue_prompt(cfg, image_graph(cfg, final_text, w, h, refs, seed, engine))
+    job = {
+        "id": prompt_id, "created": time.time(), "status": "queued", "mode": "image",
+        "task": "Edit" if refs else "T2I", "prompt": req["prompt"], "final_prompt": final_text,
+        "seed": seed, "aspect": req.get("aspect", "auto"), "image_size": req.get("image_size", "1.3K"),
+        "width": w, "height": h, "tray": req.get("tray", []), "refs": [r["comfy_name"] for r in refs],
+        "ref_asset_id": refs[0]["id"] if refs else None,
+        "engine": engine, "steps": 8 if engine == "ph3" else int(cfg["image"]["steps"]),
+    }
     with lock:
         jobs = load_json(JOBS_PATH, [])
         jobs.insert(0, job)
@@ -1450,18 +2534,20 @@ def generate_image(cfg, req):
     return job
 
 
+def saved_images(entry):
+    return [f for f in entry.get("outputs", {}).get(N_IMG_SAVE, {}).get("images", []) or []
+            if f.get("type", "output") == "output"]
+
+
 def saved_image(entry):
-    for f in entry.get("outputs", {}).get(N_IMG_SAVE, {}).get("images", []) or []:
-        if f.get("type", "output") == "output":
-            return f
-    return None
+    imgs = saved_images(entry)
+    return imgs[0] if imgs else None
 
 
 def image_estimate(job, st, stats):
-    """(stage, percent, eta): model loading first, then KSampler steps at the measured median pace."""
-    n = int(job.get("steps", 25))
+    n = max(1, int(job.get("steps", 8)))
     step = stats.get("img_step", 1.2)
-    pre = stats.get("img_pre", 20.0)
+    pre = stats.get("img_pre", 15.0)
     if not st or not st.get("started"):
         return "queued", 0, pre + n * step
     elapsed = time.time() - st["started"]
@@ -1492,11 +2578,6 @@ def learn_image(st):
 
 
 def saved_video(entry):
-    """The video our SaveVideo node wrote.
-
-    LoadVideo also reports its input file as a UI output (type "input"), so only files of
-    type "output" count, and the save node ("sv"; "364" for H3 Studio's VHS jobs) is preferred.
-    """
     outputs = entry.get("outputs", {})
     ordered = [outputs[k] for k in ("sv", "364") if k in outputs] + list(outputs.values())
     for node_out in ordered:
@@ -1509,9 +2590,8 @@ def saved_video(entry):
 
 
 def finish_extend(cfg, job):
-    """Join the conformed source and the new clip into one longer video."""
     src = asset(job["extend"]["source_id"])
-    OUTPUTS.mkdir(exist_ok=True)
+    OUTPUTS.mkdir(parents=True, exist_ok=True)
     part = OUTPUTS / f"{job['id']}_part.mp4"
     comfy_download(cfg, job["video"], part)
     full_src = OUTPUTS / f"{job['id']}_src.mp4"
@@ -1525,8 +2605,6 @@ def finish_extend(cfg, job):
 
 
 def refresh_jobs(cfg):
-    # the browser poll and the 🤖 Agent worker both refresh; serialized so a finished extension
-    # is never handed to two join workers
     with REFRESH_LOCK:
         return _refresh_jobs(cfg)
 
@@ -1550,10 +2628,34 @@ def _refresh_jobs(cfg):
                 if entry["status"].get("status_str") == "error":
                     job.update(status="error", error=execution_error(entry))
                     continue
-                miswired = check_image_wiring(entry, [{"comfy_name": n} for n in job.get("refs", [])])
-                job.update(image=saved_image(entry), finished=time.time(), status="done")
-                if miswired:
-                    job.update(status="error", error=miswired)
+                imgs = saved_images(entry)
+                engine = job.get("engine") or "qwen"
+                if engine in ("ph3", "qwen"):
+                    miswired = check_image_wiring(entry, [{"comfy_name": n} for n in job.get("refs", [])])
+                    if miswired:
+                        job.update(image=imgs[0] if imgs else None, images=imgs, finished=time.time(),
+                                   status="error", error=miswired)
+                        continue
+                job.update(image=imgs[0] if imgs else None, images=imgs, finished=time.time(), status="done")
+                if job.get("face_lock") and job.get("ref_asset_id") and imgs:
+                    try:
+                        ref_p = media_path(asset(job["ref_asset_id"]))
+                        OUTPUTS.mkdir(parents=True, exist_ok=True)
+                        local_files = []
+                        locked_any = False
+                        for idx, info in enumerate(imgs):
+                            fname = f"{require_safe_id(job['id'])}_{idx}.png"
+                            dst = OUTPUTS / fname
+                            comfy_download(cfg, info, dst)
+                            if _lock_original_face(str(dst), str(ref_p)):
+                                locked_any = True
+                            local_files.append(fname)
+                        job["local_images"] = local_files
+                        job["local_image"] = local_files[0]
+                        job["face_locked"] = locked_any
+                    except Exception as e:
+                        LOG.warning("Post-process face lock failed: %s", e)
+                        job["face_locked"] = False
                 continue
             if entry:
                 st = MONITOR.snapshot(job["id"])
@@ -1591,7 +2693,7 @@ def join_worker(cfg, job):
     try:
         update = {"status": "done", "full_video": finish_extend(cfg, job)}
     except Exception as e:
-        update = {"status": "done", "join_error": f"接回原片失敗：{e}"}
+        update = {"status": "done", "join_error": f"تعذّر دمج الفيديو مع الأصل: {e}"}
     with lock:
         jobs = load_json(JOBS_PATH, [])
         for j in jobs:
@@ -1600,46 +2702,65 @@ def join_worker(cfg, job):
         save_json(JOBS_PATH, jobs)
 
 
-# ---------------------------------------------------------------- 🤖 短片 Agent
-# The T8 pattern for small models: ONE compact structured call writes the whole short as a contract,
-# everything mechanical (durations, reference labels, line budget, chaining) is checked and derived locally,
-# and only a failed check goes back to the model, once, with the exact problems listed.
-# Each segment then runs through the ordinary 🧸 參考 path (9B rewriter → Ref2VA) and is chained onto the
-# previous one with H3 Motion Context, so the last segment's full video is the whole short.
+def build_export_zip(cfg):
+    OUTPUTS.mkdir(parents=True, exist_ok=True)
+    files = {}
+    for p in sorted(OUTPUTS.iterdir()):
+        if p.is_file() and p.suffix.lower() in IMAGE_EXT and not p.name.startswith("_"):
+            files[p.name] = p
+    comfy_out = Path(cfg.get("comfy_output_dir") or DEFAULT_COMFY_ROOT / "output") / "H3Toybox"
+    if comfy_out.is_dir():
+        for p in sorted(comfy_out.iterdir()):
+            if p.is_file() and p.suffix.lower() in IMAGE_EXT:
+                files.setdefault(p.name, p)
+    if not files:
+        raise ValueError("لا توجد صور لتصديرها")
+    tmp = tempfile.NamedTemporaryFile(prefix="toybox_zip_", suffix=".zip", delete=False)
+    tmp_path = Path(tmp.name)
+    tmp.close()
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for arc, path in files.items():
+                zf.write(path, arcname=arc)
+        return tmp_path
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+# ---------------------------------------------------------------- short-film agent
 
 AGENT_PATH = DATA / "agent_runs.json"
-AGENT_CPS = 4.0  # spoken characters per second a segment can carry
-AGENT_SYSTEM = """你是短片導演。使用者給你幾張參考圖（標籤：{labels}）和一句指示，你要規劃一支 {total} 秒的短片，
-分成 {n} 段；每段是一次影片生成（4 到 15 秒），段與段會直接接在一起播放。
+AGENT_CPS = 4.0
+AGENT_SYSTEM = """أنت مخرج أفلام قصيرة. سيقدّم لك المستخدم صورًا مرجعية (التسميات: {labels}) وتعليمةً واحدة، والمطلوب تخطيط فيلم قصير مدّته {total} ثانية
+مقسّم إلى {n} مقاطع؛ كل مقطع يمثّل عملية توليد فيديو واحدة (من 4 إلى 15 ثانية)، وتُوصل المقاطع بالتتابع.
 
-只輸出一個 JSON 物件，不要任何說明：
-{{"title": "片名",
-  "logline": "一句話說完整個故事",
-  "bible": {{"characters": [{{"ref": "圖片1", "name": "名字", "look": "外觀與服裝，一句"}}],
-            "location": "主要場景、時間與光線，一句",
-            "style": "影像風格，一句"}},
+أخرج كائن JSON واحد فقط دون أي شرح إضافي:
+{{"title": "عنوان الفيلم",
+  "logline": "جملة واحدة تلخّص القصة",
+  "bible": {{"characters": [{{"ref": "صورة1", "name": "الاسم", "look": "المظهر والملابس في جملة"}}],
+            "location": "الموقع الرئيسي والوقت والإضاءة",
+            "style": "الطراز البصري"}},
   "segments": [{{"seconds": 10,
-                "refs": ["圖片1"],
-                "action": "這一段畫面裡實際發生的事：誰在畫面哪一側、做了什麼具體動作、鏡頭怎麼帶",
-                "dialogue": [{{"who": "名字", "line": "台詞"}}],
-                "sound": "環境聲與音效",
-                "end_state": "這一段最後一刻的畫面：每個人在哪、什麼姿勢、手上拿著什麼"}}]}}
+                "refs": ["صورة1"],
+                "action": "ما يحدث في اللقطة فعلًا: موقع كل شخصية، الحركة المحددة، وحركة الكاميرا",
+                "dialogue": [{{"who": "الاسم", "line": "الحوار"}}],
+                "sound": "أصوات البيئة والمؤثرات",
+                "end_state": "الحالة الأخيرة في المقطع: موضع كل شخصية ووضعيتها وما تحمله"}}]}}
 
-規則：
-- 一段只做一件事；第 k 段從第 k-1 段的 end_state 開始，因果要接得上，最後一段要有收尾。
-- 每段的台詞總字數不超過「秒數×4」；可以沒有台詞（dialogue 給空陣列）。
-- refs 只能用上面列出的標籤；角色出現在哪一段，那一段的 refs 就要有他的圖。
-- 所有段的 seconds 加起來必須等於 {total}。
-- 寫看得見、拍得出來的東西，不寫心理活動。"""
-AGENT_REVISE = """下面是目前這支短片的規劃 JSON。使用者想修改：{message}
+القواعد:
+- كل مقطع يركّز على حدث واحد؛ يبدأ المقطع k من end_state للمقطع k-1، وينتهي الأخير بخاتمة واضحة.
+- لا يتجاوز طول الحوار في المقطع (عدد الثواني × 4 أحرف)، ويمكن ترك dialogue فارغًا.
+- استخدم فقط التسميات المذكورة في refs؛ وكل شخصية تظهر في مقطع يجب تضمين صورتها.
+- مجموع seconds لجميع المقاطع يجب أن يساوي {total}.
+- صف ما يُرى ويُصوَّر فقط دون أفكار داخلية."""
 
-只改使用者要求的部分，其他段落一字不動；輸出修改後的完整 JSON（同樣格式、同樣的總秒數 {total}）。
+AGENT_REVISE = """فيما يلي خطة JSON الحالية للفيلم القصير. طلب المستخدم التعديل التالي: {message}
 
-目前的規劃：
+عدّل الجزء المطلوب حصرًا واترك بقية المقاطع كما هي، وأخرج JSON الكامل بالصيغة نفسها ومجموع الثواني نفسه ({total}).
+
+الخطة الحالية:
 {plan}"""
-AGENT_LOCK = threading.Lock()
-REFRESH_LOCK = threading.Lock()
-AGENT_CANCEL = set()
 
 
 def agent_runs():
@@ -1667,14 +2788,14 @@ def agent_log(run_id, text):
 
 
 def agent_chat(cfg, system, parts):
-    """The planner: OpenAI-compatible (local MoE) or Gemini (key read from a file at call time)."""
     ag = cfg["agent"]
     knobs = {"temperature": float(ag["temperature"]), "top_p": 0.9, "max_length": 4096}
     if ag.get("provider") == "gemini":
-        key_file = Path(ag.get("gemini_key_file") or "")
-        key = key_file.read_text(encoding="utf-8").strip() if key_file.is_file() else cfg["rewriter"]["gemini"].get("api_key", "")
+        env_key_file = os.environ.get("H3TOYBOX_GEMINI_KEY_FILE", "").strip()
+        key_path = Path(env_key_file) if env_key_file else None
+        key = key_path.read_text(encoding="utf-8").strip() if (key_path and key_path.is_file()) else cfg["rewriter"]["gemini"].get("api_key", "")
         return rewrite_gemini({"api_key": key, "model": ag.get("gemini_model")}, knobs, system, parts, max_tokens=8192)
-    return rewrite_openai({"base_url": ag["base_url"], "api_key": "", "model": ag.get("model")}, knobs, system, parts,
+    return rewrite_openai({"base_url": ag["base_url"], "api_key": cfg["rewriter"]["openai"].get("api_key", ""), "model": ag.get("model")}, knobs, system, parts,
                           max_tokens=4096)
 
 
@@ -1686,7 +2807,7 @@ def parse_contract(text):
     try:
         return json.loads(m.group(0))
     except ValueError:
-        try:  # the most common small-model slip: a trailing comma before } or ]
+        try:
             return json.loads(re.sub(r",\s*([}\]])", r"\1", m.group(0)))
         except ValueError:
             return None
@@ -1697,70 +2818,68 @@ def spoken(seg):
 
 
 def check_contract(plan, labels, total):
-    """Local contract checks. Mechanical slips (durations) are fixed here; content problems are returned
-    as a list for one correction round, the way T8's quality layer sends a prompt back."""
     errors, fixes = [], []
     segs = plan.get("segments") if isinstance(plan, dict) else None
     if not isinstance(segs, list) or not segs:
-        return plan, ["沒有 segments 陣列"], fixes
+        return plan, ["لا توجد مصفوفة segments"], fixes
     for k, seg in enumerate(segs, 1):
         if not isinstance(seg, dict):
-            errors.append(f"第 {k} 段不是物件")
+            errors.append(f"المقطع {k} ليس كائنًا صالحًا")
             continue
         try:
             sec = float(seg.get("seconds", 0))
         except (TypeError, ValueError):
             sec = 0
         if not 4 <= sec <= 15:
-            fixes.append(f"第 {k} 段 {sec:g} 秒 → 夾到 4–15")
+            fixes.append(f"المقطع {k}: عُدّلت المدة من {sec:g} إلى نطاق 4–15 ثانية")
             sec = min(15.0, max(4.0, sec or 8.0))
         seg["seconds"] = sec
         bad = [r for r in seg.get("refs") or [] if r not in labels]
         if bad:
-            errors.append(f"第 {k} 段的 refs 用了不存在的標籤 {bad}（只能用 {labels}）")
+            errors.append(f"المقطع {k} يستخدم تسميات غير موجودة: {bad} (المتاح: {labels})")
         seg["refs"] = [r for r in seg.get("refs") or [] if r in labels]
         if len(str(seg.get("action", ""))) < 15:
-            errors.append(f"第 {k} 段的 action 太短，要寫出看得見的具體動作與鏡頭")
+            errors.append(f"المقطع {k}: وصف الحركة قصير جدًا")
         if not str(seg.get("end_state", "")).strip():
-            errors.append(f"第 {k} 段缺 end_state（下一段要從這裡接）")
-        n_chars = len(re.sub(r"[\s，。！？、,.!?…「」\"']", "", spoken(seg)))
+            errors.append(f"المقطع {k}: ينقصه وصف الحالة الأخيرة end_state")
+        n_chars = len(re.sub(r"[\s،。！？、,.!?…«»\"']", "", spoken(seg)))
         if n_chars > sec * AGENT_CPS * 1.25:
-            errors.append(f"第 {k} 段台詞 {n_chars} 字，{sec:g} 秒最多約 {int(sec * AGENT_CPS)} 字：刪短或拆段")
+            errors.append(f"المقطع {k}: الحوار طويل ({n_chars} حرفًا مقابل حد تقريبي {int(sec * AGENT_CPS)})")
     secs = [s["seconds"] for s in segs if isinstance(s, dict)]
-    if secs and abs(sum(secs) - total) > 0.5:  # rescale, then let the last segment absorb rounding
+    if secs and abs(sum(secs) - total) > 0.5:
         scale = total / sum(secs)
         for s in segs[:-1]:
             s["seconds"] = float(min(15, max(4, round(s["seconds"] * scale))))
         segs[-1]["seconds"] = float(min(15, max(4, total - sum(s["seconds"] for s in segs[:-1]))))
-        fixes.append(f"總秒數 {sum(secs):g} → 依比例調成 {sum(s['seconds'] for s in segs):g}")
+        fixes.append(f"ضُبط المجموع من {sum(secs):g} إلى {sum(s['seconds'] for s in segs):g} ثانية")
     return plan, errors, fixes
 
 
 def agent_plan(cfg, run, revise=None):
-    """One planning call (+ at most one correction call). Returns the checked plan."""
-    labels = [f"圖片{i}" for i in range(1, len(run["images"]) + 1)]
+    labels = [f"صورة{i}" for i in range(1, len(run["images"]) + 1)]
     total = int(run["total"])
-    n = max(1, -(-total // 15))  # ceil(total / 15): fewest segments that fit, each ≤ 15 s
-    system = AGENT_SYSTEM.format(labels="、".join(labels) or "（沒有參考圖）", total=total, n=n)
+    n = max(1, -(-total // 15))
+    system = AGENT_SYSTEM.format(labels="، ".join(labels) or "(لا توجد صور مرجعية)", total=total, n=n)
     parts = []
     for label, aid in zip(labels, run["images"]):
         with Image.open(media_path(asset(aid))) as im:
             im = ImageOps.exif_transpose(im).convert("RGB")
             im.thumbnail((512, 512))
-            parts += [("text", f"{label}："), ("image", im)]
+            parts += [("text", f"{label}:"), ("image", im)]
     if revise:
-        parts.append(("text", AGENT_REVISE.format(message=revise, total=total,
-                                                  plan=json.dumps(run["plan"], ensure_ascii=False, indent=1))))
+        parts.append(("text", AGENT_REVISE.format(
+            message=revise, total=total, plan=json.dumps(run["plan"], ensure_ascii=False, indent=1),
+        )))
     else:
-        parts.append(("text", f"指示：{run['instruction']}"))
+        parts.append(("text", f"التعليمة: {run['instruction']}"))
     t0 = time.time()
     raw = agent_chat(cfg, system, parts)
     plan = parse_contract(raw)
-    errors = ["輸出不是合法的 JSON"] if plan is None else check_contract(plan, labels, total)[1]
+    errors = ["المخرج ليس JSON صالحًا"] if plan is None else check_contract(plan, labels, total)[1]
     rounds = 1
-    if errors:  # one correction round with the exact problems, like T8's correction_messages
-        agent_log(run["id"], "契約檢查沒過，送回修正：" + "；".join(errors))
-        fix = parts + [("text", "你上一版的輸出：\n" + raw[:6000] + "\n\n有這些問題，只修正它們，輸出完整 JSON：\n- "
+    if errors:
+        agent_log(run["id"], "أُعيدت الخطة للتصحيح: " + "؛ ".join(errors))
+        fix = parts + [("text", "المخرج السابق:\n" + raw[:6000] + "\n\nصحّح المشكلات التالية وأخرج JSON كاملًا:\n- "
                         + "\n- ".join(errors))]
         raw2 = agent_chat(cfg, system, fix)
         plan2 = parse_contract(raw2)
@@ -1768,46 +2887,44 @@ def agent_plan(cfg, run, revise=None):
         if plan2 is not None:
             plan, raw = plan2, raw2
     if plan is None:
-        raise RuntimeError("規劃模型沒有給出合法的 JSON：" + raw[:300])
+        raise RuntimeError("تعذّر الحصول على خطة JSON صالحة من النموذج")
     plan, errors, fixes = check_contract(plan, labels, total)
     return plan, {"seconds": round(time.time() - t0, 1), "rounds": rounds, "errors": errors, "fixes": fixes}
 
 
 def segment_prompt(plan, k):
-    """A 🧸 參考 prompt for segment k: bible facts the segment needs, then what happens, all in plain Chinese
-    with @圖片N tags. The 9B rewriter turns it into the official Ref2VA prompt."""
     seg, bible = plan["segments"][k], plan.get("bible") or {}
     refs = seg.get("refs") or []
     lines = [x for x in (bible.get("style"), bible.get("location")) if x]
     used = set()
     for c in bible.get("characters") or []:
         if isinstance(c, dict) and c.get("ref") in refs:
-            lines.append(f"{c.get('name', '')}（@{c['ref']}）：{c.get('look', '')}")
+            lines.append(f"{c.get('name', '')} (@{c['ref']}): {c.get('look', '')}")
             used.add(c["ref"])
     for r in refs:
         if r not in used:
-            lines.append(f"參考 @{r}")
+            lines.append(f"Reference @{r}")
     if k > 0:
-        lines.append("緊接上一段的最後一刻：" + str(plan["segments"][k - 1].get("end_state", "")))
+        lines.append("Directly continuing from the previous end state: " + str(plan["segments"][k - 1].get("end_state", "")))
     lines.append(str(seg.get("action", "")))
     for d in seg.get("dialogue") or []:
         if isinstance(d, dict) and d.get("line"):
-            lines.append(f"{d.get('who', '')}說：「{d['line']}」")
+            lines.append(f"{d.get('who', '')}: \"{d['line']}\"")
     if seg.get("sound"):
-        lines.append("聲音：" + str(seg["sound"]))
-    lines.append("這一段結束在：" + str(seg.get("end_state", "")))
+        lines.append("Sound: " + str(seg["sound"]))
+    lines.append("End state: " + str(seg.get("end_state", "")))
     return "\n".join(lines)
 
 
 def wait_job(cfg, job_id, run_id):
     while True:
         if run_id in AGENT_CANCEL:
-            raise RuntimeError("已停止")
+            raise RuntimeError("أُوقف التنفيذ")
         job = next((j for j in refresh_jobs(cfg) if j["id"] == job_id), None)
         if job is None:
-            raise RuntimeError("工作不見了（被移除了？）")
+            raise RuntimeError("اختفى العمل من القائمة")
         if job["status"] == "error":
-            raise RuntimeError(job.get("error") or "生成失敗")
+            raise RuntimeError(job.get("error") or "تعذّر التوليد")
         if job["status"] == "done":
             return job
         time.sleep(4)
@@ -1815,13 +2932,13 @@ def wait_job(cfg, job_id, run_id):
 
 def agent_worker(cfg, run_id, start=0, revise=None):
     try:
-        run = next(r for r in agent_runs() if r["id"] == run_id)
+        run = agent_runs_get(run_id)
         cfg = copy.deepcopy(cfg)
         cfg["agent"]["provider"] = run.get("planner") or cfg["agent"]["provider"]
         if revise is not None or not run.get("plan"):
             agent_update(run_id, status="planning")
             plan, meta = agent_plan(cfg, run, revise)
-            if revise is not None:  # first segment whose contract changed; everything after it re-chains
+            if revise is not None:
                 old = run.get("plan") or {}
                 same_bible = old.get("bible") == plan.get("bible")
                 start = 0
@@ -1829,11 +2946,11 @@ def agent_worker(cfg, run_id, start=0, revise=None):
                     olds = old.get("segments") or []
                     while start < min(len(olds), len(plan["segments"])) and olds[start] == plan["segments"][start]:
                         start += 1
-                agent_log(run_id, f"修改：{revise} → 從第 {start + 1} 段開始重做")
+                agent_log(run_id, f"تعديل: {revise} ← إعادة التوليد من المقطع {start + 1}")
             segs = (run.get("segments") or [])[:start] + [{"status": "waiting"} for _ in plan["segments"][start:]]
             run = agent_update(run_id, plan=plan, plan_meta=meta, segments=segs, status="generating", final=None)
-            agent_log(run_id, f"規劃完成（{meta['seconds']} 秒，{meta['rounds']} 輪）" +
-                      (f"；仍有提醒：{'；'.join(meta['errors'])}" if meta["errors"] else ""))
+            agent_log(run_id, f"اكتمل التخطيط ({meta['seconds']} ثانية، {meta['rounds']} جولة)" +
+                      (f"؛ تنبيهات: {'؛ '.join(meta['errors'])}" if meta["errors"] else ""))
         plan = run["plan"]
         prev_asset = run["segments"][start - 1].get("asset") if start > 0 else None
         for k in range(start, len(plan["segments"])):
@@ -1841,9 +2958,11 @@ def agent_worker(cfg, run_id, start=0, revise=None):
             tray = [{"id": aid, "use_audio": True, "extend": False} for aid in run["images"]]
             if prev_asset and run.get("chain", True):
                 tray.append({"id": prev_asset, "use_audio": True, "extend": True})
-            req = {"mode": "ref", "prompt": segment_prompt(plan, k), "tray": tray, "seconds": seg["seconds"],
-                   "aspect": run["aspect"], "resolution": run["resolution"], "intensity": run.get("intensity", "off"),
-                   "skill": run.get("skill", ""), "fast": True, "seed": None}
+            req = {
+                "mode": "ref", "prompt": segment_prompt(plan, k), "tray": tray, "seconds": seg["seconds"],
+                "aspect": run["aspect"], "resolution": run["resolution"], "intensity": run.get("intensity", "off"),
+                "skill": run.get("skill", ""), "fast": True, "seed": None,
+            }
             segs = agent_runs_get(run_id)["segments"]
             segs[k] = {"status": "rewriting", "prompt": req["prompt"]}
             agent_update(run_id, segments=segs)
@@ -1859,7 +2978,7 @@ def agent_worker(cfg, run_id, start=0, revise=None):
         last = agent_runs_get(run_id)["segments"][-1]
         final_job = next((j for j in load_json(JOBS_PATH, []) if j["id"] == last.get("job")), {})
         agent_update(run_id, status="done", final={"full_video": final_job.get("full_video"), "video": final_job.get("video")})
-        agent_log(run_id, "完成 🎬")
+        agent_log(run_id, "اكتمل الفيلم القصير")
     except Exception as e:
         agent_update(run_id, status="error", error=f"{type(e).__name__}: {e}")
     finally:
@@ -1872,18 +2991,22 @@ def agent_runs_get(run_id):
 
 def agent_start(cfg, b):
     images = [i for i in b.get("images", []) if asset(i)["kind"] == "image"]
-    if not b.get("instruction", "").strip():
-        raise ValueError("請寫一句你想要的短片")
+    if not str(b.get("instruction", "")).strip():
+        raise ValueError("اكتب فكرة الفيلم القصير أولًا")
     total = int(b.get("total", 30))
     if not 8 <= total <= int(cfg["agent"]["max_seconds"]):
-        raise ValueError(f"短片長度要在 8 到 {cfg['agent']['max_seconds']} 秒之間")
+        raise ValueError(f"يجب أن تتراوح المدة بين 8 و{cfg['agent']['max_seconds']} ثانية")
     run_id = uuid.uuid4().hex[:10]
-    folder = folder_action({"action": "create", "name": "🤖 " + b["instruction"][:12]})[-1]["id"]
-    run = {"id": run_id, "created": time.time(), "status": "queued", "instruction": b["instruction"], "images": images,
-           "total": total, "aspect": b.get("aspect", "9:16") if b.get("aspect") != "auto" else "9:16",
-           "resolution": b.get("resolution", "720P"), "intensity": b.get("intensity", "off"), "skill": b.get("skill", ""),
-           "chain": bool(b.get("chain", True)), "folder": folder,
-           "planner": b.get("planner") if b.get("planner") in ("openai", "gemini") else cfg["agent"]["provider"], "log": []}
+    folder = folder_action({"action": "create", "name": "فيلم: " + str(b["instruction"])[:18]})[-1]["id"]
+    run = {
+        "id": run_id, "created": time.time(), "status": "queued", "instruction": str(b["instruction"]),
+        "images": images, "total": total,
+        "aspect": b.get("aspect", "9:16") if b.get("aspect") != "auto" else "9:16",
+        "resolution": b.get("resolution", "720P"), "intensity": b.get("intensity", "off"),
+        "skill": b.get("skill", ""), "chain": bool(b.get("chain", True)), "folder": folder,
+        "planner": b.get("planner") if b.get("planner") in ("openai", "gemini") else cfg["agent"]["provider"],
+        "log": [],
+    }
     with AGENT_LOCK:
         runs = agent_runs()
         runs.insert(0, run)
@@ -1895,47 +3018,110 @@ def agent_start(cfg, b):
 def agent_revise(cfg, b):
     run = agent_runs_get(b["id"])
     if run["status"] in ("planning", "generating"):
-        raise ValueError("這支短片還在做，等它好了再改（或先停止）")
+        raise ValueError("الفيلم قيد التنفيذ؛ انتظر اكتماله أو أوقفه أولًا")
     if not run.get("plan"):
-        raise ValueError("還沒有規劃可以改")
-    threading.Thread(target=agent_worker, args=(cfg, run["id"]), kwargs={"revise": b["message"]}, daemon=True).start()
+        raise ValueError("لا توجد خطة بعد لتعديلها")
+    threading.Thread(target=agent_worker, args=(cfg, run["id"]), kwargs={"revise": str(b.get("message", ""))}, daemon=True).start()
     return agent_update(run["id"], status="planning")
 
 
 # ---------------------------------------------------------------- HTTP
 
+PUBLIC_AUTH_GET = {"/", "/static/style.css", "/static/auth.js", "/static/img/mascot.png"}
+
+
+class PayloadTooLargeError(Exception):
+    pass
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def send_json(self, data, code=200):
+    def send_security_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), geolocation=(), microphone=(), payment=(), usb=()")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        self.send_header("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+            "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
+        )
+
+    def send_json(self, data, code=200, extra_headers=None):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
+        self.send_security_headers()
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def send_file(self, path):
+    def send_file(self, path, content_type=None, attachment_name=None):
         if not path.is_file():
-            return self.send_error(404)
+            return self.send_json({"error": "الملف غير موجود"}, 404)
         data = path.read_bytes()
         self.send_response(200)
-        self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        self.send_security_headers()
+        self.send_header("Content-Type", content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        if attachment_name:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment_name}"')
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(data)
 
+    def read_body(self, max_bytes):
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None or raw_len == "":
+            return b""
+        try:
+            length = int(raw_len)
+        except ValueError:
+            raise ValueError("ترويسة Content-Length غير صالحة")
+        if length < 0:
+            raise ValueError("ترويسة Content-Length غير صالحة")
+        if length > max_bytes:
+            raise PayloadTooLargeError("تجاوز الطلب الحجم الأقصى المسموح به")
+        return self.rfile.read(length) if length else b""
+
     def body_json(self):
-        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        raw = self.read_body(MAX_JSON_BYTES)
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise ValueError("بيانات JSON غير صالحة")
+
+    def _client_ip(self):
+        return (self.headers.get("CF-Connecting-IP") or self.client_address[0] or "unknown").strip()
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
+        auth_active = bool(active_access_token())
+        if auth_active and not is_authenticated(self):
+            if url.path == "/":
+                return self.send_file(STATIC / "auth.html", "text/html; charset=utf-8")
+            if url.path in PUBLIC_AUTH_GET and url.path.startswith("/static/"):
+                try:
+                    return self.send_file(safe_child(STATIC, url.path[len("/static/"):]))
+                except ValueError:
+                    return self.send_json({"error": "مسار غير صالح"}, 400)
+            return self.send_json({"error": "يلزم إدخال رمز الوصول أولًا"}, 401)
+
         cfg = load_config()
         try:
             if url.path == "/":
-                return self.send_file(STATIC / "index.html")
+                return self.send_file(STATIC / "index.html", "text/html; charset=utf-8")
             if url.path.startswith("/static/"):
                 return self.send_file(safe_child(STATIC, url.path[len("/static/"):]))
             if url.path.startswith("/library/"):
@@ -1950,42 +3136,126 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(refresh_jobs(cfg))
             if url.path == "/api/agent/runs":
                 return self.send_json(agent_runs())
+            if url.path == "/api/models/installed":
+                return self.send_json(installed_models_info(cfg))
+            if url.path == "/api/models/download/status":
+                with DOWNLOAD_LOCK:
+                    return self.send_json(dict(_DOWNLOAD_STATE))
+            if url.path == "/api/export/zip":
+                zip_path = build_export_zip(cfg)
+                try:
+                    return self.send_file(zip_path, "application/zip", attachment_name="toybox_results.zip")
+                finally:
+                    zip_path.unlink(missing_ok=True)
             if url.path == "/api/config":
-                wf = json.loads(TEMPLATE_PATH.read_text(encoding="utf-8"))
-                loras = [{"id": k, "name": v["inputs"]["lora_name"], "strength": v["inputs"]["strength_model"]}
-                         for k, v in wf.items() if v["class_type"] == "LoraLoaderModelOnly"]
+                loras = []
+                if TEMPLATE_PATH.is_file():
+                    wf = json.loads(TEMPLATE_PATH.read_text(encoding="utf-8"))
+                    loras = [
+                        {"id": k, "name": v["inputs"]["lora_name"], "strength": v["inputs"]["strength_model"]}
+                        for k, v in wf.items() if v["class_type"] == "LoraLoaderModelOnly"
+                    ]
                 stats = load_json(STATS_PATH, DEFAULT_STATS)
-                return self.send_json({"config": public_config(cfg), "skills": load_skills(cfg), "aspects": list(ASPECTS), "image_sizes": list(IMAGE_SIZES),
-                                       "lora_nodes": loras, "rewrite_seconds": stats["rewrite"]})
+                info = installed_models_info(cfg)
+                return self.send_json({
+                    "config": public_config(cfg),
+                    "auth_enabled": auth_active,
+                    "skills": load_skills(cfg),
+                    "aspects": list(ASPECTS),
+                    "image_sizes": list(IMAGE_SIZES),
+                    "lora_nodes": loras,
+                    "installed_loras": info["loras"],
+                    "capabilities": info["capabilities"],
+                    "rewrite_seconds": stats["rewrite"],
+                    "flux": {
+                        "sizes": list(FLUX_SIZES),
+                        "modes": FLUX_MODES,
+                        "upscales": FLUX_UPSCALES,
+                        "enhance_modes": ENHANCE_MODES,
+                        "poses": FLUX_POSES,
+                        "outfits": FLUX_OUTFITS,
+                        "places": FLUX_PLACES,
+                        "default_negative": FLUX_DEFAULT_NEGATIVE,
+                    },
+                    "model_types": [{"id": k, "title": v} for k, v in MODEL_SUBDIRS.items()],
+                })
             if url.path == "/api/models":
                 info = comfy(cfg, "/object_info/CLIPLoader")
                 names = info["CLIPLoader"]["input"]["required"]["clip_name"][0]
                 return self.send_json([n for n in names if "qwen3.5" in n.lower() or "rewriter" in n.lower()])
             if url.path == "/api/view":
-                q = urllib.parse.urlencode(dict(urllib.parse.parse_qsl(url.query)))
-                with urllib.request.urlopen(cfg["comfy_url"].rstrip("/") + "/view?" + q) as r:
+                params = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=False))
+                if not set(params).issubset({"filename", "subfolder", "type"}):
+                    raise ValueError("معاملات العرض غير صالحة")
+                fname = params.get("filename", "")
+                sub = params.get("subfolder", "")
+                ftype = params.get("type", "output")
+                if ftype not in ("output", "temp"):
+                    raise ValueError("نوع الملف غير مسموح به")
+                if not fname or "/" in fname or "\\" in fname or ".." in fname or "\x00" in fname:
+                    raise ValueError("اسم الملف غير صالح")
+                if sub and ("\\" in sub or ".." in Path(sub).parts or sub.startswith("/") or "\x00" in sub):
+                    raise ValueError("مسار المجلد الفرعي غير صالح")
+                q = urllib.parse.urlencode({"filename": fname, "subfolder": sub, "type": ftype})
+                base = validate_http_url(cfg["comfy_url"], loopback_only=True).rstrip("/")
+                with urllib.request.urlopen(base + "/view?" + q, timeout=120) as r:
                     data = r.read()
-                    ctype = r.headers.get("Content-Type", "video/mp4")
+                    ctype = r.headers.get("Content-Type", "application/octet-stream")
                 self.send_response(200)
+                self.send_security_headers()
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 return self.wfile.write(data)
-            self.send_error(404)
+            return self.send_json({"error": "المسار غير موجود"}, 404)
+        except ValueError as e:
+            return self.send_json({"error": str(e)}, 400)
         except Exception as e:
-            self.send_json({"error": str(e)}, 500)
+            LOG.exception("GET %s failed", url.path)
+            return self.send_json({"error": "تعذّر تنفيذ الطلب"}, 500)
 
     def do_POST(self):
+        # فحص مصدر الطلب قبل المصادقة لمنع هجمات CSRF
+        if (self.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
+            return self.send_json({"error": "رُفض الطلب من مصدر خارجي"}, 403)
+
         url = urllib.parse.urlparse(self.path)
-        cfg = load_config()
         try:
+            if url.path == "/api/auth":
+                ip = self._client_ip()
+                if _auth_rate_limited(ip):
+                    return self.send_json({"error": "محاولات كثيرة؛ انتظر دقيقةً ثم أعد المحاولة"}, 429)
+                token = active_access_token()
+                if not token:
+                    return self.send_json({"ok": True})
+                submitted = str(self.body_json().get("token") or "").strip()
+                if not submitted or not hmac.compare_digest(submitted, token):
+                    _record_auth_fail(ip)
+                    return self.send_json({"error": "رمز الوصول غير صحيح"}, 401)
+                _clear_auth_fail(ip)
+                cookie = f"{AUTH_COOKIE_NAME}={_session_digest(token)}; HttpOnly; SameSite=Lax; Path=/"
+                if _is_https_request(self):
+                    cookie += "; Secure"
+                return self.send_json({"ok": True}, extra_headers=[("Set-Cookie", cookie)])
+
+            if active_access_token() and not is_authenticated(self):
+                return self.send_json({"error": "يلزم إدخال رمز الوصول أولًا"}, 401)
+
+            if url.path == "/api/logout":
+                cookie = f"{AUTH_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+                return self.send_json(
+                    {"ok": True},
+                    extra_headers=[("Set-Cookie", cookie), ("Clear-Site-Data", '"cookies"')],
+                )
+
+            cfg = load_config()
             if url.path == "/api/upload":
                 name = urllib.parse.unquote(self.headers.get("X-Filename", "upload"))
-                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                body = self.read_body(MAX_UPLOAD_BYTES)
                 folder = urllib.parse.unquote(self.headers.get("X-Folder", "")) or None
                 return self.send_json(add_asset(cfg, name, body, folder))
             if url.path == "/api/library/delete":
-                delete_asset(cfg, self.body_json()["id"])
+                delete_asset(cfg, self.body_json().get("id"))
                 return self.send_json({"ok": True})
             if url.path == "/api/library/from_job":
                 b = self.body_json()
@@ -1994,50 +3264,69 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(folder_action(self.body_json()))
             if url.path == "/api/library/move":
                 b = self.body_json()
-                return self.send_json(move_assets(b["ids"], b.get("folder")))
+                return self.send_json(move_assets(b.get("ids"), b.get("folder")))
+            if url.path == "/api/interrupt":
+                try:
+                    comfy(cfg, "/interrupt", {}, timeout=10)
+                except Exception as e:
+                    raise RuntimeError(f"تعذّر إرسال أمر الإيقاف: {e}")
+                return self.send_json({"ok": True})
+            if url.path == "/api/free":
+                if not free_vram(cfg):
+                    raise RuntimeError("تعذّر إفراغ ذاكرة البطاقة")
+                return self.send_json({"ok": True})
+            if url.path == "/api/models/download":
+                return self.send_json(start_model_download(cfg, self.body_json()))
             if url.path == "/api/rewriter/test":
                 return self.send_json(test_rewriter(cfg, self.body_json()))
             if url.path == "/api/rewrite":
                 b = self.body_json()
                 if b.get("mode") == "image":
                     t0 = time.time()
-                    tagged, refs = image_refs(b, b.get("prompt", ""))
-                    return self.send_json({"prompt": rewrite_image_prompt(cfg, tagged, refs), "task": "Edit" if refs else "T2I",
-                                           "seconds_used": round(time.time() - t0, 1)})
+                    eng = b.get("engine") or cfg["image"].get("engine", "ph3")
+                    tagged, refs = image_refs(b, b.get("prompt", ""), eng)
+                    return self.send_json({
+                        "prompt": rewrite_image_prompt(cfg, tagged, refs),
+                        "task": "Edit" if refs else "T2I",
+                        "seconds_used": round(time.time() - t0, 1),
+                    })
                 return self.send_json(rewrite(cfg, b))
             if url.path == "/api/generate":
                 b = self.body_json()
-                return self.send_json(generate_image(cfg, b) if b.get("mode") == "image" else generate(cfg, b))
+                mode = b.get("mode")
+                if mode == "enhance":
+                    return self.send_json(generate_enhance(cfg, b))
+                if mode == "image":
+                    return self.send_json(generate_image(cfg, b))
+                return self.send_json(generate(cfg, b))
+            if url.path == "/api/jobs/upscale":
+                return self.send_json(upscale_job(cfg, self.body_json().get("id")))
             if url.path == "/api/agent/start":
                 return self.send_json(agent_start(cfg, self.body_json()))
             if url.path == "/api/agent/revise":
                 return self.send_json(agent_revise(cfg, self.body_json()))
             if url.path == "/api/agent/stop":
-                AGENT_CANCEL.add(self.body_json()["id"])
+                AGENT_CANCEL.add(self.body_json().get("id"))
                 return self.send_json({"ok": True})
             if url.path == "/api/jobs/delete":
-                job_id = self.body_json()["id"]
+                job_id = self.body_json().get("id")
                 with lock:
                     save_json(JOBS_PATH, [j for j in load_json(JOBS_PATH, []) if j["id"] != job_id])
                 return self.send_json({"ok": True})
             if url.path == "/api/config":
-                new = self.body_json()
-                save_config(new)
+                save_config(self.body_json())
                 return self.send_json({"ok": True})
-            self.send_error(404)
+            return self.send_json({"error": "المسار غير موجود"}, 404)
+        except PayloadTooLargeError as e:
+            return self.send_json({"error": str(e)}, 413)
         except subprocess.CalledProcessError as e:
-            self.send_json({"error": "ffmpeg 失敗：" + (e.stderr or b"").decode("utf-8", "replace")[-800:]}, 400)
+            LOG.warning("ffmpeg error: %s", (e.stderr or b"").decode("utf-8", "replace")[-400:])
+            return self.send_json({"error": "تعذّرت معالجة الفيديو بأداة ffmpeg"}, 400)
         except (ValueError, RuntimeError, KeyError) as e:
-            self.send_json({"error": str(e)}, 400)
-        except Exception as e:
-            self.send_json({"error": f"{type(e).__name__}: {e}"}, 500)
-
-
-def safe_child(base, rel):
-    path = (base / urllib.parse.unquote(rel)).resolve()
-    if base.resolve() not in path.parents:
-        raise ValueError("invalid path")
-    return path
+            return self.send_json({"error": str(e)}, 400)
+        except Exception:
+            LOG.exception("POST %s failed", url.path)
+            return self.send_json({"error": "حدث خطأ غير متوقع في الخادم"}, 500)
 
 
 if __name__ == "__main__":
@@ -2045,11 +3334,9 @@ if __name__ == "__main__":
     OUTPUTS.mkdir(parents=True, exist_ok=True)
     n = restore_inputs(load_config())
     if n:
-        print(f"Restored {n} library files into ComfyUI's input folder")
-    # Windows lets a second process bind the same port when SO_REUSEADDR is set; an old server
-    # would then keep answering. Refuse instead, so a double start fails loudly.
+        print(f"استُعيد {n} ملفًا من المكتبة إلى مجلد الإدخال")
     ThreadingHTTPServer.allow_reuse_address = os.name != "nt"
     httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     MONITOR.start()
-    print(f"H3 Toybox running at http://127.0.0.1:{PORT}  (data: {DATA})")
+    print(f"Toybox العربي يعمل على http://127.0.0.1:{PORT}  (البيانات: {DATA})")
     httpd.serve_forever()

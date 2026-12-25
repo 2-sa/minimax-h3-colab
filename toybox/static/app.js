@@ -1,39 +1,110 @@
 "use strict";
 
 const $ = (s, el = document) => el.querySelector(s);
-const KIND_LABEL = { image: "圖片", video: "影片", audio: "音訊" };
+const KIND_LABEL = { image: "صورة", video: "فيديو", audio: "صوت" };
 const KIND_ICON = { image: "🖼", video: "🎬", audio: "🎵" };
-const MENTION_RE = /@(圖片|图片|Image|影片|视频|Video|音訊|音频|Audio)\s?(\d+)/gi;
-const MENTION_KIND = { "圖片": "image", "图片": "image", image: "image", "影片": "video", "视频": "video", video: "video", "音訊": "audio", "音频": "audio", audio: "audio" };
+const MENTION_RE = /@(صورة|صور|فيديو|مقطع|صوت|圖片|图片|Image|影片|视频|Video|音訊|音频|Audio)\s?(\d+)/gi;
+const MENTION_KIND = {
+  "صورة": "image", "صور": "image", image: "image",
+  "فيديو": "video", "مقطع": "video", video: "video",
+  "صوت": "audio", audio: "audio",
+  "\u5716\u7247": "image", "\u56fe\u7247": "image",
+  "\u5f71\u7247": "video", "\u89c6\u9891": "video",
+  "\u97f3\u8a0a": "audio", "\u97f3\u9891": "audio",
+};
+
 const PLACEHOLDER = {
-  ref: "描述你想要的影片，輸入 @ 選擇參考素材。\n例：@圖片1 的少女在月夜花田舉起大鐮刀，轉身輕聲說：「今晚的月色，很適合收割。」\n要接續一支影片：把它加進參考、切成「延伸」，再寫接下來發生什麼。",
-  frames: "描述從首格走到尾格之間發生什麼（只放一張也可以）。\n例：她放下手上的書，起身走到窗邊拉開窗簾，陽光灑進整個房間。",
-  text: "用文字描述整支影片：畫面、動作、對白、聲音。\n例：深夜的便利商店，店員一邊打哈欠一邊補貨，門鈴突然響起，一隻淋濕的橘貓走了進來。",
-  agent: "一句話說你想要的短片，參考圖會自動分配到每一段。\n例：@圖片1 的少女在月下花田遇見一隻迷路的小狐狸，最後抱著牠一起回家。\n做好之後，可以在下面用一句話修改（例：第二段改成下雨），只會重做受影響的段落。",
-  projects: "寫一句想法、貼上一份大綱，按「🎬 開一部新作品」；或點下面的方塊繼續做已有的作品。\n例：外送員小雨在暴雨夜送餐到頂樓豪宅，開門的是三年前不告而別的前男友阿凱……",
-  image: "描述你想要的畫面；有參考圖就用 @ 標記它們。\n例：@圖片1 的女孩穿著 @圖片2 的外套，站在雨夜的霓虹街口，回頭看鏡頭。\n畫好之後按「🎬 變成影片」，這張圖就會直接當首格動起來。",
+  ref: "صف الفيديو المطلوب واكتب @ لاختيار العناصر المرجعية.\nمثال: الفتاة في @صورة1 تقف عند النافذة وتتحدث بهدوء.\nلتمديد فيديو: أضفه إلى المراجع وفعّل «تمديد هذا الفيديو».",
+  frames: "صف الحركة والأحداث بين إطار البداية وإطار النهاية.\nمثال: تضع الكتاب جانبًا وتنهض نحو النافذة وتفتح الستائر.",
+  text: "صف المشهد بالكامل: الصورة والحركة والحوار والأصوات المحيطة.",
+  agent: "اكتب فكرة الفيلم القصير في جملة أو جملتين، وستُوزَّع الصور المرجعية على المقاطع تلقائيًا.\nيمكنك تعديل أي مقطع بعد التوليد بطلب قصير.",
+  ph3: "صف الصورة المطلوبة؛ وعند استخدام مراجع أشِر إليها بـ @صورة1 و@صورة2.\nمثال: ترتدي الفتاة في @صورة1 المعطف من @صورة2 ليلًا في شارع مضاء.",
 };
-const TASK_NAME = { Ref2VA: "參考", T2VA: "純文字", I2VA: "首格", FL2VA: "頭尾格", L2VA: "尾格", T2I: "文生圖", Edit: "參考生圖" };
+
+const TASK_NAME = {
+  Ref2VA: "مرجع", T2VA: "نص فقط", I2VA: "إطار بداية", FL2VA: "إطاران", L2VA: "إطار نهاية",
+  T2I: "توليد صورة", Edit: "تعديل صورة",
+  "FLUX-New": "صورة جديدة", "FLUX-Edit": "تغيير الملابس", "FLUX-Free": "وصف حر",
+  Enhance: "تحسين صورة", Upscale: "رفع دقة",
+};
+
 const REF_HINT = {
-  ref: "在素材庫按「＋參考」加入，再用 <b>@</b> 標記；影片可以切成「延伸」",
-  image: "最多 9 張參考圖，用 <b>@</b> 標記；不標記就照順序全部使用",
-  agent: "角色、場景的參考圖（照順序叫 圖片1、圖片2…），規劃模型會決定每一段用哪幾張",
+  ref: "أضف العناصر من المكتبة واستخدم <b>@</b> للإشارة إليها؛ ويمكنك تفعيل «تمديد» لأحد مقاطع الفيديو",
+  flux: "يُستخدم أول عنصر صورة مرجعية من القائمة (اختياري في «صورة جديدة» و«وصف حر»)",
+  ph3: "حتى 8 صور مرجعية؛ استخدم <b>@</b> للإشارة إليها أو اتركها تُرتَّب تلقائيًا",
+  enhance: "اختر صورة واحدة من المكتبة لتحسينها ورفع دقتها",
+  agent: "أضف صور الشخصيات والمشاهد بالترتيب ليوزّعها المخطط تلقائيًا",
 };
-// tray-using modes that only take pictures
-const PICTURE_TRAY = new Set(["image", "agent"]);
+
+const PICTURE_TRAY = new Set(["image", "enhance", "agent"]);
 
 const state = {
-  library: [], folders: [], folder: null, tray: [], libKind: "all", mode: "ref", first: null, last: null,
-  aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1.3K", top: "video", videoMode: "ref",
-  config: null, rewriteSig: null, busy: false, jobs: [], seenStatus: {}, videoTab: {},
+  library: [], folders: [], folder: null, tray: [], libKind: "all",
+  top: "image", videoMode: "ref", mode: "image",
+  imgEngine: "flux", fluxSub: "new", fluxSize: "نفس أبعاد الصورة", fluxQuality: "سريع",
+  enhanceMode: "تحسين ذكي مضاعف",
+  first: null, last: null,
+  aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1.3K",
+  config: null, rewriteSig: null, busy: false, jobs: [], seenStatus: {},
+  videoTab: {}, batchSel: {}, lastSeed: -1,
 };
 
-// ------------------------------------------------------------ api
+// ------------------------------------------------------------ Arabic plural helper (CLDR 6 categories)
+function fmtArabicPlural(n, { zero, one, two, few, many, other, oblique = false }) {
+  const num = Number(n);
+  if (num === 0) return zero;
+  if (num === 1) return one;
+  if (num === 2) return oblique ? (two.oblique || two) : (two.nominative || two);
+  const mod100 = num % 100;
+  if (mod100 >= 3 && mod100 <= 10) return `${num} ${few}`;
+  if (mod100 >= 11 && mod100 <= 99) return `${num} ${many}`;
+  return `${num} ${other}`;
+}
+
+const fmtSeconds = (s) => fmtArabicPlural(s, {
+  zero: "0 ثانية", one: "ثانية واحدة",
+  two: { nominative: "ثانيتان", oblique: "ثانيتين" },
+  few: "ثوانٍ", many: "ثانيةً", other: "ثانية", oblique: true,
+});
+
+const fmtMinutes = (m) => fmtArabicPlural(m, {
+  zero: "0 دقيقة", one: "دقيقة واحدة",
+  two: { nominative: "دقيقتان", oblique: "دقيقتين" },
+  few: "دقائق", many: "دقيقةً", other: "دقيقة", oblique: true,
+});
+
+const fmtSteps = (n) => fmtArabicPlural(n, {
+  zero: "دون خطوات", one: "خطوة واحدة",
+  two: { nominative: "خطوتان", oblique: "خطوتين" },
+  few: "خطوات", many: "خطوةً", other: "خطوة",
+});
+
+const fmtImages = (n) => fmtArabicPlural(n, {
+  zero: "لا توجد صور", one: "صورة واحدة",
+  two: { nominative: "صورتان", oblique: "صورتين" },
+  few: "صور", many: "صورةً", other: "صورة",
+});
+
+function fmtEta(sec) {
+  if (sec == null) return "";
+  if (sec < 6) return "يوشك أن يكتمل";
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  if (m && s) return `المتبقي نحو ${fmtMinutes(m)} و${fmtSeconds(s)}`;
+  return `المتبقي نحو ${m ? fmtMinutes(m) : fmtSeconds(s)}`;
+}
+
+// ------------------------------------------------------------ api & helpers
 async function api(path, body, raw) {
-  const opt = body === undefined ? {} : raw ? { method: "POST", body, headers: raw } :
-    { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } };
+  const opt = body === undefined ? {} : raw
+    ? { method: "POST", body, headers: raw }
+    : { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } };
   const r = await fetch(path, opt);
-  const data = await r.json();
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) {
+    location.reload();
+    throw new Error(data.error || "يلزم تسجيل الدخول مجددًا");
+  }
   if (!r.ok || data.error) throw new Error(data.error || r.statusText);
   return data;
 }
@@ -44,18 +115,27 @@ function toast(msg, isError) {
   t.className = "toast" + (isError ? " error" : "");
   t.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), isError ? 7000 : 2800);
+  toast.timer = setTimeout(() => { t.hidden = true; }, isError ? 7000 : 3000);
 }
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const assetById = id => state.library.find(a => a.id === id);
-const thumbStyle = a => a.thumb ? `style="background-image:url('library/${a.thumb}')"` : "";
+const safeLibUrl = name => `library/${encodeURIComponent(name)}`;
+const safeOutUrl = name => `outputs/${encodeURIComponent(name)}`;
+const thumbHtml = a => a?.thumb
+  ? `<img class="thumb-img" src="${safeLibUrl(a.thumb)}" alt="" loading="lazy">`
+  : (KIND_ICON[a?.kind] || "📄");
 
-function fmtEta(sec) {
-  if (sec == null) return "";
-  if (sec < 6) return "快好了！";
-  const m = Math.floor(sec / 60), s = Math.round(sec % 60);
-  return "還要約 " + (m ? `${m} 分 ` : "") + `${s} 秒`;
+function viewUrl(v) {
+  return `api/view?filename=${encodeURIComponent(v.filename)}&subfolder=${encodeURIComponent(v.subfolder || "")}&type=${encodeURIComponent(v.type || "output")}`;
+}
+
+function jobOutputUrls(j) {
+  if (j.local_images && j.local_images.length) return j.local_images.map(safeOutUrl);
+  if (j.local_image) return [safeOutUrl(j.local_image)];
+  if (j.images && j.images.length) return j.images.map(viewUrl);
+  if (j.image) return [viewUrl(j.image)];
+  return [];
 }
 
 // ------------------------------------------------------------ library
@@ -73,23 +153,24 @@ async function loadLibrary() {
 function cardActions(a) {
   const inTray = state.tray.some(t => t.id === a.id);
   const btns = [];
-  if (state.mode === "ref" || (PICTURE_TRAY.has(state.mode) && a.kind === "image"))
-    btns.push(`<button class="pill small yellow" data-act="add">${inTray ? "已加入 ✓" : "＋參考"}</button>`);
-  if (state.mode === "frames" && a.kind === "image") {
-    btns.push(`<button class="pill small mint" data-act="first">設為首格</button>`);
-    btns.push(`<button class="pill small mint" data-act="last">設為尾格</button>`);
+  const wantsTray = state.top === "video" ? state.mode === "ref" : PICTURE_TRAY.has(state.top);
+  if (wantsTray && (state.top === "video" || a.kind === "image")) {
+    btns.push(`<button type="button" class="pill small yellow" data-act="add">${inTray ? "مُضاف ✓" : "إضافة مرجعًا"}</button>`);
   }
-  btns.push(`<button class="pill small" data-act="del">刪除</button>`);
+  if (state.top === "video" && state.mode === "frames" && a.kind === "image") {
+    btns.push(`<button type="button" class="pill small mint" data-act="first">إطار بداية</button>`);
+    btns.push(`<button type="button" class="pill small mint" data-act="last">إطار نهاية</button>`);
+  }
+  btns.push(`<button type="button" class="pill small" data-act="del">حذف</button>`);
   return btns.join("");
 }
 
-// Folders only exist at the top level. Assets without a folder (or whose folder was deleted) live at the top.
 const folderOf = a => (a.folder && state.folders.some(f => f.id === a.folder) ? a.folder : null);
 
 function renderCrumbs() {
   const cur = state.folders.find(f => f.id === state.folder);
-  $("#crumbs").innerHTML = `<span class="crumb ${cur ? "" : "cur"}" data-crumb="root" title="把素材拖到這裡可以移出資料夾">🧸 全部素材</span>` +
-    (cur ? ` › <span class="crumb cur">📁 ${esc(cur.name)}</span>` : "");
+  $("#crumbs").innerHTML = `<span class="crumb ${cur ? "" : "cur"}" data-crumb="root" title="اسحب أي عنصر إلى هنا لإخراجه من المجلد">كل الوسائط</span>` +
+    (cur ? ` <span>‹</span> <span class="crumb cur">${esc(cur.name)}</span>` : "");
 }
 
 function renderLibrary() {
@@ -98,32 +179,38 @@ function renderLibrary() {
   const folders = state.folder ? [] : state.folders.map(f => {
     const inside = state.library.filter(a => folderOf(a) === f.id);
     const thumbs = inside.filter(a => a.thumb).slice(0, 4);
-    return `<div class="folder" data-folder="${f.id}" title="點開資料夾；把素材拖到這裡就會放進去">
+    return `<div class="folder" data-folder="${esc(f.id)}" title="افتح المجلد أو اسحب عناصر إليه">
       <span class="fcount">${inside.length}</span>
-      <div class="ficon ${thumbs.length ? "" : "empty"}">${thumbs.length ? thumbs.map(a => `<i style="background-image:url('library/${a.thumb}')"></i>`).join("") : "📁"}</div>
-      <div class="fname">📁 ${esc(f.name)}</div>
-      <div class="card-actions"><button class="pill small yellow" data-fact="open">打開</button>
-        <button class="pill small" data-fact="rename">改名</button><button class="pill small" data-fact="delete">刪除</button></div></div>`;
+      <div class="ficon ${thumbs.length ? "" : "empty"}">${thumbs.length ? thumbs.map(a => `<img src="${safeLibUrl(a.thumb)}" alt="" loading="lazy">`).join("") : "📁"}</div>
+      <div class="fname">${esc(f.name)}</div>
+      <div class="card-actions">
+        <button type="button" class="pill small yellow" data-fact="open">فتح</button>
+        <button type="button" class="pill small" data-fact="rename">إعادة تسمية</button>
+        <button type="button" class="pill small" data-fact="delete">حذف</button>
+      </div></div>`;
   });
   const cards = items.map(a => {
-    const inTray = (state.mode === "ref" || PICTURE_TRAY.has(state.mode)) && state.tray.some(t => t.id === a.id);
-    const slot = state.mode === "frames" ? (a.id === state.first ? "首格" : a.id === state.last ? "尾格" : "") : "";
-    const extra = a.kind === "video" ? ` · ${a.duration}s${a.has_audio ? " · 有聲" : ""}` : "";
-    return `<div class="card ${inTray || slot ? "in-tray" : ""}" data-id="${a.id}" draggable="true">
+    const wantsTray = state.top === "video" ? state.mode === "ref" : PICTURE_TRAY.has(state.top);
+    const inTray = wantsTray && state.tray.some(t => t.id === a.id);
+    const slot = (state.top === "video" && state.mode === "frames")
+      ? (a.id === state.first ? "بداية" : a.id === state.last ? "نهاية" : "")
+      : "";
+    const extra = a.kind === "video" ? ` · <bdi>${a.duration}s</bdi>${a.has_audio ? " · بصوت" : ""}` : "";
+    return `<div class="card ${inTray || slot ? "in-tray" : ""}" data-id="${esc(a.id)}" draggable="true">
       <span class="kind ${a.kind}">${KIND_LABEL[a.kind]}</span>${slot ? `<span class="badge-on">${slot}</span>` : ""}
-      <div class="thumb" ${thumbStyle(a)}>${a.thumb ? "" : KIND_ICON[a.kind]}</div>
+      <div class="thumb">${thumbHtml(a)}</div>
       <div class="meta" title="${esc(a.name)}">${esc(a.name)}${extra}</div>
       <div class="card-actions">${cardActions(a)}</div></div>`;
   });
   $("#libGrid").innerHTML = folders.concat(cards).join("") ||
-    `<div class="hint">${state.folder ? "資料夾是空的：把素材拖到上面的「🧸 全部素材」以外的資料夾，或在這裡直接上傳" : "素材庫是空的，先上傳一些素材吧"}</div>`;
+    `<div class="hint">${state.folder ? "المجلد فارغ؛ اسحب إليه عناصر أو ارفعها هنا." : "المكتبة فارغة؛ ارفع صورك أو مقاطعك أولًا."}</div>`;
 }
 
 async function moveAssets(ids, folder) {
   state.library = await api("api/library/move", { ids, folder });
   renderLibrary();
   const f = state.folders.find(x => x.id === folder);
-  toast(f ? `放進「${f.name}」了 📁` : "移到全部素材了");
+  toast(f ? `نُقل العنصر إلى «${f.name}»` : "أُعيد العنصر إلى كل الوسائط");
 }
 
 async function folderAction(body) {
@@ -135,45 +222,56 @@ async function folderAction(body) {
 async function uploadFiles(files) {
   for (const f of files) {
     try {
-      toast(`上傳中：${f.name}`);
-      const item = await api("api/upload", f, { "X-Filename": encodeURIComponent(f.name), "X-Folder": state.folder || "",
-        "Content-Type": "application/octet-stream" });
+      toast(`جارٍ رفع ${f.name}`);
+      const item = await api("api/upload", f, {
+        "X-Filename": encodeURIComponent(f.name),
+        "X-Folder": encodeURIComponent(state.folder || ""),
+        "Content-Type": "application/octet-stream",
+      });
       state.library.unshift(item);
-    } catch (e) { toast(`${f.name} 上傳失敗：${e.message}`, true); }
+    } catch (e) {
+      toast(`تعذّر رفع ${f.name}: ${e.message}`, true);
+    }
   }
   renderLibrary();
-  toast("上傳完成 ✨");
+  toast("اكتمل الرفع");
 }
 
-// ------------------------------------------------------------ tray + labels (ref mode)
+// ------------------------------------------------------------ tray + mentions
 function trayLabels() {
   const counters = { image: 0, video: 0, audio: 0 };
   return state.tray.map(t => {
     const a = assetById(t.id);
+    if (!a) return null;
     if (t.extend) return { ...t, asset: a, label: null };
     counters[a.kind] += 1;
     return { ...t, asset: a, label: KIND_LABEL[a.kind] + counters[a.kind] };
-  });
+  }).filter(Boolean);
 }
 
 function renderTray() {
   const items = trayLabels();
+  const showMentionBtn = state.top === "video" || (state.top === "image" && state.imgEngine === "ph3") || state.top === "agent";
   $("#tray").innerHTML = items.length ? items.map((t, i) => {
     const a = t.asset;
     const opts = [];
-    if (a.kind === "video") {
-      if (!t.extend && a.has_audio) opts.push(`<label><input type="checkbox" data-act="vaudio" ${t.use_audio !== false ? "checked" : ""}>用影片聲音</label>`);
-      opts.push(`<label><input type="checkbox" data-act="extend" ${t.extend ? "checked" : ""}>🧵 延伸這支影片</label>`);
+    if (state.top === "video" && a.kind === "video") {
+      if (!t.extend && a.has_audio) {
+        opts.push(`<label><input type="checkbox" data-act="vaudio" ${t.use_audio !== false ? "checked" : ""}> استخدام صوت الفيديو</label>`);
+      }
+      opts.push(`<label><input type="checkbox" data-act="extend" ${t.extend ? "checked" : ""}> تمديد هذا الفيديو</label>`);
     }
     return `<div class="chip ${a.kind} ${t.extend ? "extend" : ""}" data-i="${i}">
-      <div class="cthumb" ${thumbStyle(a)}>${a.thumb ? "" : KIND_ICON[a.kind]}</div>
-      <div><div class="clabel">${t.extend ? "🧵 延伸來源" : "@" + t.label}</div>
+      <div class="cthumb">${thumbHtml(a)}</div>
+      <div>
+        <div class="clabel">${t.extend ? "فيديو التمديد" : "@" + esc(t.label)}</div>
         <div class="cname" title="${esc(a.name)}">${esc(a.name)}</div>
-        ${opts.length ? `<div class="opts">${opts.join("")}</div>` : ""}</div>
-      ${t.extend ? "" : `<button class="x" data-act="insert" title="插入標記">@</button>`}
-      <button class="x" data-act="remove" title="移除">✕</button>
+        ${opts.length ? `<div class="opts">${opts.join("")}</div>` : ""}
+      </div>
+      ${(!t.extend && showMentionBtn) ? `<button type="button" class="x" data-act="insert" title="إدراج الإشارة">@</button>` : ""}
+      <button type="button" class="x" data-act="remove" title="إزالة">✕</button>
     </div>`;
-  }).join("") : `<div class="tray-empty">還沒有參考素材～從左邊的素材庫按「＋參考」</div>`;
+  }).join("") : `<div class="tray-empty">لا توجد مراجع بعد؛ أضفها من المكتبة.</div>`;
   $("#extendNote").hidden = !state.tray.some(t => t.extend);
   renderHighlight();
   markStale();
@@ -181,18 +279,20 @@ function renderTray() {
 
 function addToTray(id) {
   if (state.tray.some(t => t.id === id)) return;
-  const kind = assetById(id).kind;
-  if (PICTURE_TRAY.has(state.mode) && kind !== "image") return toast("這裡只能用圖片當參考", true);
+  const item = assetById(id);
+  if (!item) return;
+  if (PICTURE_TRAY.has(state.top) && item.kind !== "image") {
+    return toast("يقبل هذا القسم الصور فقط", true);
+  }
   const limits = { image: 9, video: 3, audio: 3 };
-  if (state.tray.filter(t => assetById(t.id).kind === kind && !t.extend).length >= limits[kind])
-    return toast(`${KIND_LABEL[kind]}最多 ${limits[kind]} 個`, true);
+  if (state.tray.filter(t => assetById(t.id)?.kind === item.kind && !t.extend).length >= limits[item.kind]) {
+    return toast(`الحد الأقصى لهذا النوع ${limits[item.kind]}`, true);
+  }
   state.tray.push({ id, use_audio: true, extend: false });
   renderTray();
   renderLibrary();
 }
 
-// Changing which tray items are numbered (remove / mark as extension) renumbers @mentions
-// so the remaining references keep pointing at the same assets.
 function relabel(mutate, removedName) {
   const before = trayLabels();
   mutate();
@@ -203,7 +303,7 @@ function relabel(mutate, removedName) {
     const kind = MENTION_KIND[k.toLowerCase()] || MENTION_KIND[k];
     const key = KIND_LABEL[kind] + n;
     if (!(key in map)) return m;
-    return map[key] ? "@" + map[key] : `「${removedName(key)}」`;
+    return map[key] ? "@" + map[key] : `«${removedName(key)}»`;
   });
   renderTray();
   renderLibrary();
@@ -211,99 +311,132 @@ function relabel(mutate, removedName) {
 
 function removeFromTray(index) {
   const removed = trayLabels()[index];
+  if (!removed) return;
   relabel(() => state.tray.splice(index, 1), () => removed.asset.name);
 }
 
 function setExtend(index, on) {
   const target = state.tray[index];
-  const name = assetById(target.id).name;
+  const name = assetById(target.id)?.name || "";
   relabel(() => {
     for (const t of state.tray) t.extend = false;
     target.extend = on;
-  }, () => name + "（延伸來源）");
+  }, () => `${name} (تمديد)`);
 }
 
-// ------------------------------------------------------------ frame slots
 function renderSlots() {
   for (const slot of ["first", "last"]) {
     const el = $(`.slot[data-slot=${slot}]`);
     const a = state[slot] && assetById(state[slot]);
     el.classList.toggle("filled", !!a);
     $(".slot-body", el).innerHTML = a
-      ? `<img src="library/${a.thumb}" alt=""><button class="pill small x" data-clear="${slot}">✕</button>`
-      : `在素材庫的圖片上按「設為${slot === "first" ? "首格" : "尾格"}」`;
+      ? `<img src="${safeLibUrl(a.thumb || a.file)}" alt=""><button type="button" class="pill small x" data-clear="${slot}" aria-label="إزالة">✕</button>`
+      : `اختر صورة من المكتبة ثم اضغط «${slot === "first" ? "إطار بداية" : "إطار نهاية"}»`;
   }
   renderLibrary();
   markStale();
 }
 
-// ------------------------------------------------------------ modes
-function setTop(top) {
-  state.top = top;
+// ------------------------------------------------------------ layout & mode switching
+function syncFluxSubMode() {
+  for (const b of $("#fluxSubModes").children) b.classList.toggle("active", b.dataset.flux === state.fluxSub);
+  const s = state.fluxSub;
+  $("#fluxNewBox").hidden = s !== "new";
+  $("#fluxEditBox").hidden = s !== "edit";
+  $("#fluxPreserveWrap").hidden = s !== "custom";
+  $("#fluxFaceLockWrap").hidden = s === "new";
+  $("#fluxDescLabel").textContent = s === "custom" ? "الوصف الكامل" : "وصف إضافي";
+  $("#fluxDesc").placeholder = s === "custom"
+    ? "اكتب الوصف المطلوب بالتفصيل…"
+    : "أضف تفاصيل الإضاءة أو التعبير أو القماش…";
+  $("#fluxDesc").rows = s === "custom" ? 4 : 3;
+}
+
+function refreshWorkspace() {
+  const top = state.top;
+  const isImage = top === "image";
+  const isFlux = isImage && state.imgEngine === "flux";
+  const isPh3 = isImage && state.imgEngine === "ph3";
+  const isVideo = top === "video";
+  const isEnhance = top === "enhance";
+  const isAgent = top === "agent";
+
   for (const b of $("#topTabs").children) b.classList.toggle("active", b.dataset.top === top);
-  setMode(top === "video" ? state.videoMode : top);
-  if (top === "agent") loadRuns();
-  if (top === "projects") loadProjectGrid();
-}
+  for (const b of $("#imgEngineSeg").children) b.classList.toggle("active", b.dataset.v === state.imgEngine);
+  for (const b of $("#modeTabs").children) b.classList.toggle("active", b.dataset.mode === state.videoMode);
 
-// ---------------------------------------------------------------- 📁 專案 (CreativeBox: DramaBox lives at ../project/)
-const IN_CREATIVEBOX = location.pathname.startsWith("/create/");
-const projectUrl = hash => "../project/" + (hash ? "#" + hash : "");
-
-async function loadProjectGrid() {
-  let works = [];
-  try { works = await (await fetch("../project/api/home")).json(); } catch (e) { return toast("讀不到專案清單：" + e.message, true); }
-  const R = { script: "劇本", video: "影片劇", radio: "廣播劇", avg: "AVG" };
-  const media = (id, rel) => `../project/media/${encodeURIComponent(id)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
-  $("#projGrid").innerHTML = works.map(w => `<div class="proj-card" data-proj="${esc(w.id)}">
-      <div class="pc-cover">${w.cover ? `<img src="${media(w.id, w.cover)}" alt="">` : "🎬"}</div>
-      <div class="pc-body"><b>${esc(w.title)}</b><span class="hint">${w.episodes || "?"} 集 · ${new Date(w.updated * 1000).toLocaleDateString()}</span>
-        <div class="pc-tags">${w.routes.map(r => `<span>${R[r] || r}</span>`).join("")}</div></div></div>`).join("")
-    + `<div class="proj-card new" data-proj-new="1">＋ 開一部新作品</div>`;
-}
-
-function newProjectFromIdea() {
-  // the idea (and the @ references in the tray) travel to the project home, where the interpretation layer runs
-  const idea = $("#prompt").value.trim();
-  const ids = state.tray.filter(t => assetById(t.id)?.kind !== undefined).map(t => t.id);
-  location.href = projectUrl("new=" + encodeURIComponent(idea) + (ids.length ? "&ids=" + ids.join(",") : ""));
-}
-
-function setMode(mode) {
-  state.mode = mode;
-  const isProjects = mode === "projects";
-  if (!PICTURE_TRAY.has(mode) && !isProjects) state.videoMode = mode;
-  const isImage = mode === "image", isAgent = mode === "agent";
-  const group = isImage ? "image" : isAgent ? "agent" : isProjects ? "projects" : "video";
-  $("#projPane").hidden = !isProjects;
-  $("#projRow").hidden = !isProjects;
-  document.querySelector(".options").hidden = isProjects;
-  for (const b of $("#modeTabs").children) b.classList.toggle("active", b.dataset.mode === mode);
-  $("#modeTabs").hidden = group !== "video";
-  for (const el of document.querySelectorAll(".opt[data-only]")) el.hidden = !el.dataset.only.split(" ").includes(group);
-  $("#refArea").hidden = !(mode === "ref" || PICTURE_TRAY.has(mode));
-  $("#refHint").innerHTML = REF_HINT[PICTURE_TRAY.has(mode) ? mode : "ref"];
-  $("#rewriteRow").hidden = isAgent || isProjects;
+  $("#imgEngineRow").hidden = !isImage;
+  $("#fluxSubModes").hidden = !isFlux;
+  $("#fluxFields").hidden = !isFlux;
+  $("#enhanceFields").hidden = !isEnhance;
+  $("#modeTabs").hidden = !isVideo;
+  $("#framesArea").hidden = !(isVideo && state.videoMode === "frames");
+  $("#refArea").hidden = isVideo ? state.videoMode !== "ref" : false;
+  $("#editorWrap").hidden = isFlux || isEnhance;
+  $("#h3Options").hidden = isFlux || isEnhance;
   $("#agentRow").hidden = !isAgent;
   $("#agentPanel").hidden = !isAgent;
-  $("#rewriteBox").hidden = isAgent || !$("#rewriteText").value;
-  $("#framesArea").hidden = mode !== "frames";
-  if (!state.busy) $("#btnGenerate").textContent = isImage ? "🖼 生成圖片" : "🎬 生成影片";
-  if (state.config) checkRewriter();
-  $("#prompt").placeholder = PLACEHOLDER[mode];
-  $("#extendNote").hidden = !(mode === "ref" && state.tray.some(t => t.extend));
+  $("#actionRow").hidden = isAgent;
+
+  const group = isPh3 ? "ph3" : isAgent ? "agent" : isVideo ? "video" : "none";
+  for (const el of document.querySelectorAll("#h3Options .opt[data-only]")) {
+    el.hidden = !el.dataset.only.split(" ").includes(group);
+  }
+
+  const hintKey = isFlux ? "flux" : isPh3 ? "ph3" : isEnhance ? "enhance" : isAgent ? "agent" : "ref";
+  $("#refHint").innerHTML = REF_HINT[hintKey];
+
+  const showRewrite = isVideo || isPh3;
+  $("#rewriteToggleWrap").hidden = !showRewrite;
+  $("#btnRewrite").hidden = !showRewrite;
+  $("#rewriteBox").hidden = !showRewrite || !$("#rewriteText").value;
+
+  if (!state.busy) {
+    $("#btnGenerate").textContent = isEnhance ? "تحسين الصورة" : isImage ? "توليد الصورة" : "توليد الفيديو";
+  }
+
+  const phKey = isPh3 ? "ph3" : isAgent ? "agent" : state.videoMode;
+  $("#prompt").placeholder = PLACEHOLDER[phKey] || PLACEHOLDER.ref;
+
+  syncFluxSubMode();
+  updateEngineStatusHint();
+  renderTray();
   renderLibrary();
-  renderHighlight();
-  markStale();
+  if (state.config && showRewrite) checkRewriter();
+  if (isAgent) loadRuns();
 }
 
-// ------------------------------------------------------------ editor: highlight + @ menu
+function setTop(top) {
+  state.top = top;
+  state.mode = top === "video" ? state.videoMode : top;
+  refreshWorkspace();
+}
+
+function setMode(videoMode) {
+  state.videoMode = videoMode;
+  if (state.top === "video") state.mode = videoMode;
+  refreshWorkspace();
+}
+
+function updateEngineStatusHint() {
+  const caps = state.config?.capabilities;
+  const el = $("#engineStatusHint");
+  if (!caps) { el.textContent = ""; return; }
+  if (state.imgEngine === "flux") {
+    el.textContent = caps.flux_klein ? "جاهز على البطاقة" : "النماذج غير مثبّتة بعد";
+  } else {
+    el.textContent = caps.ph3 ? "جاهز على البطاقة" : "اختر تثبيت P-H3 في الدفتر";
+  }
+}
+
+// ------------------------------------------------------------ editor highlight & @ menu
 function renderHighlight() {
   const ta = $("#prompt");
   const valid = new Set(trayLabels().filter(t => t.label).map(t => t.label));
   let html = "";
   let last = 0;
-  if (state.mode === "ref" || PICTURE_TRAY.has(state.mode)) {
+  const active = (state.top === "video" && state.videoMode === "ref") || (state.top === "image" && state.imgEngine === "ph3") || state.top === "agent";
+  if (active) {
     for (const m of ta.value.matchAll(MENTION_RE)) {
       const kind = MENTION_KIND[m[1].toLowerCase()] || MENTION_KIND[m[1]];
       const ok = valid.has(KIND_LABEL[kind] + m[2]);
@@ -315,26 +448,11 @@ function renderHighlight() {
   $("#editorBackdrop").scrollTop = ta.scrollTop;
 }
 
-function caretCoords(ta) {
-  const mirror = document.createElement("div");
-  const cs = getComputedStyle(ta);
-  for (const p of ["fontFamily", "fontSize", "lineHeight", "padding", "border", "width", "whiteSpace", "wordWrap", "letterSpacing", "boxSizing"])
-    mirror.style[p] = cs[p];
-  Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: 0, left: 0 });
-  mirror.textContent = ta.value.slice(0, ta.selectionStart);
-  const marker = document.createElement("span");
-  marker.textContent = "​";
-  mirror.appendChild(marker);
-  ta.parentElement.appendChild(mirror);
-  const pos = { top: marker.offsetTop - ta.scrollTop + parseFloat(cs.lineHeight), left: marker.offsetLeft };
-  mirror.remove();
-  return pos;
-}
-
 const menu = { open: false, items: [], index: 0, start: 0 };
 
 function updateMentionMenu() {
-  if (state.mode !== "ref" && !PICTURE_TRAY.has(state.mode)) return closeMenu();
+  const active = (state.top === "video" && state.videoMode === "ref") || (state.top === "image" && state.imgEngine === "ph3") || state.top === "agent";
+  if (!active) return closeMenu();
   const ta = $("#prompt");
   const upto = ta.value.slice(0, ta.selectionStart);
   const m = upto.match(/@([^\s@]{0,12})$/);
@@ -346,11 +464,12 @@ function updateMentionMenu() {
   const el = $("#mentionMenu");
   el.innerHTML = menu.items.length ? menu.items.map((t, i) => `
     <div class="mi ${i === menu.index ? "active" : ""}" data-i="${i}">
-      <div class="cthumb" ${thumbStyle(t.asset)}>${t.asset.thumb ? "" : KIND_ICON[t.asset.kind]}</div>
-      <div><b>@${t.label}</b><div class="hint">${esc(t.asset.name)}</div></div></div>`).join("")
-    : `<div class="empty">${state.tray.length ? "沒有符合的素材" : "請先從素材庫「＋參考」加入素材"}</div>`;
-  const pos = caretCoords(ta);
-  Object.assign(el.style, { top: pos.top + "px", left: Math.min(pos.left, ta.clientWidth - 240) + "px" });
+      <div class="cthumb">${thumbHtml(t.asset)}</div>
+      <div><b>@${esc(t.label)}</b><div class="hint">${esc(t.asset.name)}</div></div>
+    </div>`).join("")
+    : `<div class="empty">${state.tray.length ? "لا توجد نتائج مطابقة" : "أضف عنصرًا مرجعيًا من المكتبة أولًا"}</div>`;
+  el.style.top = "100%";
+  el.style.insetInlineStart = "8px";
   el.hidden = false;
   menu.open = true;
 }
@@ -369,17 +488,82 @@ function insertMention(label, replaceFrom) {
   markStale();
 }
 
-// ------------------------------------------------------------ rewrite + generate
+// ------------------------------------------------------------ requests & generation
+function resolvePresetValue(list, inputVal) {
+  const raw = String(inputVal || "").trim();
+  const found = (list || []).find(item => item.label === raw || item.value === raw);
+  return found ? found.value : raw;
+}
+
 function requestBody() {
+  if (state.top === "enhance") {
+    const imgItem = state.tray.map(t => assetById(t.id)).find(a => a?.kind === "image");
+    return {
+      mode: "enhance",
+      ref_id: imgItem?.id || null,
+      scale_mode: state.enhanceMode,
+      refine: $("#enhanceRefine").checked,
+      denoise: +$("#enhanceDenoise").value,
+      face_lock: $("#enhanceFaceLock").checked,
+    };
+  }
+  if (state.top === "image" && state.imgEngine === "flux") {
+    const flux = state.config?.flux || {};
+    const imgItem = state.tray.map(t => assetById(t.id)).find(a => a?.kind === "image");
+    const sub = state.fluxSub;
+    const rawSeed = $("#fluxSeed").value.trim();
+    return {
+      mode: "image",
+      engine: "flux",
+      submode: sub,
+      ref_id: imgItem?.id || null,
+      pose: resolvePresetValue(flux.poses, $("#fluxPose").value),
+      outfit: sub === "edit" ? $("#fluxEditOutfit").value.trim() : resolvePresetValue(flux.outfits, $("#fluxOutfitPreset").value),
+      place: resolvePresetValue(flux.places, $("#fluxPlace").value),
+      desc: sub === "custom" ? "" : $("#fluxDesc").value.trim(),
+      prompt: sub === "custom" ? $("#fluxDesc").value.trim() : "",
+      preserve_pose: $("#fluxPreservePose").checked,
+      face_lock: $("#fluxFaceLock").checked,
+      flux_size: state.fluxSize,
+      quality: state.fluxQuality,
+      upscale: $("#fluxUpscale").value,
+      seed: rawSeed === "" ? -1 : +rawSeed,
+      steps_ov: +$("#fluxSteps").value || 0,
+      cfg_ov: +$("#fluxCfg").value || 0,
+      guidance: +$("#fluxGuidance").value || 1.0,
+      batch_size: +$("#fluxBatch").value || 1,
+      sampler: $("#fluxSampler").value,
+      scheduler: $("#fluxScheduler").value,
+      realistic_lora: +$("#fluxRealLora").value,
+      extra_lora: $("#fluxExtraLora").value,
+      extra_lora_str: +$("#fluxExtraStr").value,
+      auto_enhance: $("#fluxAutoEnhance").checked,
+      neg_prompt: $("#fluxNeg").value.trim(),
+    };
+  }
+  const mode = state.top === "image" ? "image" : state.videoMode;
   return {
-    mode: state.mode, prompt: $("#prompt").value, tray: state.mode === "ref" || state.mode === "image" ? state.tray : [],
+    mode,
+    engine: state.top === "image" ? "ph3" : undefined,
+    prompt: $("#prompt").value,
+    tray: (mode === "ref" || mode === "image") ? state.tray : [],
     image_size: state.imageSize,
-    first_id: state.mode === "frames" ? state.first : null, last_id: state.mode === "frames" ? state.last : null,
-    seconds: +$("#seconds").value, aspect: state.aspect, resolution: state.resolution, intensity: state.intensity,
-    skill: $("#skill").value, seed: $("#seed").value === "" ? null : +$("#seed").value, fast: $("#fastMode").checked,
+    first_id: mode === "frames" ? state.first : null,
+    last_id: mode === "frames" ? state.last : null,
+    seconds: +$("#seconds").value,
+    aspect: state.aspect,
+    resolution: state.resolution,
+    intensity: state.intensity,
+    skill: $("#skill").value,
+    seed: $("#seed").value === "" ? null : +$("#seed").value,
+    fast: $("#fastMode").checked,
   };
 }
-const signature = () => { const b = requestBody(); return JSON.stringify([b.mode, b.prompt, b.tray, b.first_id, b.last_id, b.mode === "image" ? 0 : b.seconds, b.skill]); };
+
+const signature = () => {
+  const b = requestBody();
+  return JSON.stringify([b.mode, b.engine, b.prompt, b.tray, b.first_id, b.last_id, b.mode === "image" ? 0 : b.seconds, b.skill]);
+};
 
 function markStale() {
   if ($("#rewriteBox").hidden) return;
@@ -390,18 +574,32 @@ function setBusy(busy, label) {
   state.busy = busy;
   $("#btnGenerate").disabled = busy;
   $("#btnRewrite").disabled = busy || $("#useRewrite").disabled;
-  $("#btnGenerate").textContent = busy ? label : state.mode === "image" ? "🖼 生成圖片" : "🎬 生成影片";
+  if (busy) {
+    $("#btnGenerate").textContent = label;
+  } else {
+    $("#btnGenerate").textContent = state.top === "enhance" ? "تحسين الصورة" : state.top === "image" ? "توليد الصورة" : "توليد الفيديو";
+  }
 }
 
 function validate() {
   const body = requestBody();
-  if (!body.prompt.trim()) throw new Error("請先寫一段描述喔");
-  if (body.mode === "frames" && !body.first_id && !body.last_id) throw new Error("頭尾格模式至少要放一張首格或尾格");
+  if (body.mode === "enhance") {
+    if (!body.ref_id) throw new Error("أضف صورة من المكتبة لتحسينها");
+    return body;
+  }
+  if (body.mode === "image" && body.engine === "flux") {
+    if (body.submode === "edit" && !body.ref_id) throw new Error("أضف صورة مرجعية لتغيير الملابس");
+    if (body.submode === "edit" && !body.outfit) throw new Error("أدخل وصف الملابس الجديدة");
+    if (body.submode === "custom" && !body.prompt) throw new Error("اكتب الوصف المطلوب أولًا");
+    return body;
+  }
+  if (!body.prompt.trim()) throw new Error("اكتب الوصف المطلوب أولًا");
+  if (body.mode === "frames" && !body.first_id && !body.last_id) throw new Error("أضف إطار البداية أو النهاية على الأقل");
   if (body.mode === "ref" || body.mode === "image") {
     const valid = new Set(trayLabels().filter(t => t.label).map(t => t.label));
     for (const m of body.prompt.matchAll(MENTION_RE)) {
       const kind = MENTION_KIND[m[1].toLowerCase()] || MENTION_KIND[m[1]];
-      if (!valid.has(KIND_LABEL[kind] + m[2])) throw new Error(`${m[0]} 沒有對應的參考素材`);
+      if (!valid.has(KIND_LABEL[kind] + m[2])) throw new Error(`لا يوجد مرجع مطابق للإشارة ${m[0]}`);
     }
   }
   return body;
@@ -418,7 +616,7 @@ function rewriteTimer(on) {
     const el = (Date.now() - t0) / 1000;
     const pct = Math.min(95, 100 * (1 - Math.exp(-el / expect * 1.6)));
     $(".bar i", box).style.width = pct + "%";
-    $("span", box).textContent = `✨ 改寫中… ${fmtEta(Math.max(0, expect - el))}`;
+    $("span", box).textContent = `جارٍ تحسين الوصف… ${fmtEta(Math.max(0, expect - el))}`;
   };
   tick();
   rewriteTimer.t = setInterval(tick, 500);
@@ -427,13 +625,13 @@ function rewriteTimer(on) {
 async function doRewrite() {
   const body = validate();
   const sig = signature();
-  setBusy(true, "改寫中…");
-  $("#btnRewrite").textContent = "改寫中…";
+  setBusy(true, "جارٍ التحسين…");
+  $("#btnRewrite").textContent = "جارٍ التحسين…";
   rewriteTimer(true);
   try {
     const r = await api("api/rewrite", body);
     $("#rewriteText").value = r.prompt;
-    $("#rewriteMeta").textContent = `· ${TASK_NAME[r.task] || r.task} · ${r.seconds_used} 秒`;
+    $("#rewriteMeta").textContent = `· ${TASK_NAME[r.task] || r.task} · ${fmtSeconds(r.seconds_used)}`;
     $("#rewriteBox").hidden = false;
     state.rewriteSig = sig;
     if (state.config) state.config.rewrite_seconds = r.seconds_used;
@@ -442,20 +640,22 @@ async function doRewrite() {
   } finally {
     rewriteTimer(false);
     setBusy(false);
-    $("#btnRewrite").textContent = "改寫預覽";
+    $("#btnRewrite").textContent = "معاينة التحسين";
   }
 }
 
 async function doGenerate() {
   try {
     const body = validate();
-    if ($("#useRewrite").checked) {
-      body.final_prompt = state.rewriteSig === signature() && $("#rewriteText").value.trim()
-        ? $("#rewriteText").value : await doRewrite();
+    const supportsRewrite = state.top === "video" || (state.top === "image" && state.imgEngine === "ph3");
+    if (supportsRewrite && $("#useRewrite").checked && !$("#useRewrite").disabled) {
+      body.final_prompt = (state.rewriteSig === signature() && $("#rewriteText").value.trim())
+        ? $("#rewriteText").value
+        : await doRewrite();
     }
-    setBusy(true, "送出中…");
+    setBusy(true, "جارٍ الإرسال…");
     await api("api/generate", body);
-    toast("丟進玩具箱了！🎁");
+    toast("أُرسل الطلب إلى قائمة التنفيذ");
     await loadJobs();
   } catch (e) {
     toast(e.message, true);
@@ -464,52 +664,90 @@ async function doGenerate() {
   }
 }
 
-// ------------------------------------------------------------ jobs
-const STATUS = { queued: "排隊中", running: "生成中", joining: "接回原片", done: "完成", error: "失敗" };
+// ------------------------------------------------------------ jobs & compare slider
+const STATUS = { queued: "بالانتظار", running: "قيد التوليد", joining: "جارٍ الدمج", done: "مكتمل", error: "تعذّر" };
 const STAGE = {
-  queued: "排隊等 ComfyUI 有空…", prepare: "準備素材、載入模型", draw: "一筆一筆畫出來", low: "先畫出低解析度的動作與構圖",
-  high: "長出高解析度的細節", decode: "解碼畫面與聲音、存檔", join: "把新片段接回原片",
+  queued: "في انتظار دور المحرك…",
+  prepare: "تهيئة المراجع وتحميل النماذج",
+  draw: "رسم تفاصيل الصورة",
+  low: "توليد الحركة والتكوين بدقة أولية",
+  high: "رفع التفاصيل إلى الدقة العالية",
+  decode: "فك الترميز والحفظ",
+  join: "دمج المقطع الجديد مع الأصل",
 };
-const INTENSITY = { off: "文戲", low: "動作·低", mid: "動作·中", high: "動作·高" };
-
-function viewUrl(v) { return `api/view?filename=${encodeURIComponent(v.filename)}&subfolder=${encodeURIComponent(v.subfolder || "")}&type=${v.type || "output"}`; }
+const INTENSITY = { off: "دراما", low: "حركة منخفضة", mid: "حركة متوسطة", high: "حركة عالية" };
 
 function jobMedia(j) {
-  if (j.mode === "image" && j.status === "done" && j.image) {
+  if (j.mode === "image" && j.status === "done") {
+    const urls = jobOutputUrls(j);
+    if (!urls.length) return "";
+    const activeIdx = Math.min(state.batchSel[j.id] || 0, urls.length - 1);
+    const outUrl = urls[activeIdx];
+    const refAsset = j.ref_asset_id ? assetById(j.ref_asset_id) : null;
     const cheer = state.cheer?.has(j.id) ? `<img class="cheer" src="static/img/cheer.png" alt="">` : "";
-    return `<div class="media">${cheer}<a href="${viewUrl(j.image)}" target="_blank"><img class="result" src="${viewUrl(j.image)}" alt=""></a></div>`;
+    const strip = urls.length > 1
+      ? `<div class="batch-strip">${urls.map((u, i) => `<button type="button" data-bidx="${i}" class="${i === activeIdx ? "active" : ""}" aria-label="الصورة ${i + 1}"><img src="${u}" alt=""></button>`).join("")}</div>`
+      : "";
+    if (refAsset && state.videoTab[j.id] === "compare") {
+      return `<div class="media">${cheer}
+        <div class="compare-wrap" style="--pos:50%">
+          <img src="${outUrl}" alt="النتيجة">
+          <img class="compare-before" src="${safeLibUrl(refAsset.file)}" alt="الأصل">
+          <div class="compare-divider" aria-hidden="true"></div>
+          <span class="compare-label before">قبل</span>
+          <span class="compare-label after">بعد</span>
+          <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="مقارنة قبل وبعد">
+        </div></div>
+        <div class="vtabs">
+          <button type="button" data-tab="result">النتيجة</button>
+          <button type="button" data-tab="compare" class="active">قبل وبعد</button>
+        </div>${strip}`;
+    }
+    const compareTabs = refAsset
+      ? `<div class="vtabs">
+          <button type="button" data-tab="result" class="active">النتيجة</button>
+          <button type="button" data-tab="compare">قبل وبعد</button>
+        </div>`
+      : "";
+    return `<div class="media">${cheer}<a href="${outUrl}" target="_blank" rel="noopener"><img class="result" src="${outUrl}" alt="النتيجة"></a></div>${compareTabs}${strip}`;
   }
   if (j.status === "done" && (j.video || j.full_video)) {
     const tabs = [];
-    if (j.full_video) tabs.push(["full", "完整版", `outputs/${j.full_video}`]);
-    if (j.video) tabs.push(["part", j.full_video ? "只看新片段" : "影片", viewUrl(j.video)]);
+    if (j.full_video) tabs.push(["full", "النسخة الكاملة", safeOutUrl(j.full_video)]);
+    if (j.video) tabs.push(["part", j.full_video ? "المقطع الجديد" : "الفيديو", viewUrl(j.video)]);
     const pick = state.videoTab[j.id] || tabs[0][0];
     const cur = tabs.find(t => t[0] === pick) || tabs[0];
     const cheer = state.cheer?.has(j.id) ? `<img class="cheer" src="static/img/cheer.png" alt="">` : "";
     return `<div class="media">${cheer}<video controls preload="metadata" src="${cur[2]}"></video></div>` +
-      (tabs.length > 1 ? `<div class="vtabs">${tabs.map(t => `<button data-tab="${t[0]}" class="${t[0] === cur[0] ? "active" : ""}">${t[1]}</button>`).join("")}</div>` : "");
+      (tabs.length > 1 ? `<div class="vtabs">${tabs.map(t => `<button type="button" data-tab="${t[0]}" class="${t[0] === cur[0] ? "active" : ""}">${t[1]}</button>`).join("")}</div>` : "");
   }
   if (j.status === "error") {
-    return `<div class="stage err"><img src="static/img/oops.png" alt=""><div class="slabel">哎呀，這次沒做出來</div></div>`;
+    return `<div class="stage err"><img src="static/img/oops.png" alt=""><div class="slabel">تعذّر إتمام هذا الطلب</div></div>`;
   }
   const p = j.progress || { stage: "queued", percent: 0 };
-  const color = p.stage === "high" ? "blue" : p.stage === "decode" || p.stage === "join" ? "green" : "";
+  const color = p.stage === "high" ? "blue" : (p.stage === "decode" || p.stage === "join") ? "green" : "";
   return `<div class="stage run"><img src="static/img/mascot.png" alt="">
-    <div class="slabel">${STAGE[p.stage] || "生成中"}</div>
+    <div class="slabel">${STAGE[p.stage] || "قيد التوليد"}</div>
     <div class="bar ${color}"><i style="width:${p.percent}%"></i></div>
-    <div class="eta">${p.percent}% · ${fmtEta(p.eta)}${p.live === false ? "（進度監看未連線，時間是估的）" : ""}</div></div>`;
+    <div class="eta"><bdi>${p.percent}%</bdi> · ${fmtEta(p.eta)}${p.live === false ? " (تقدير زمني)" : ""}</div></div>`;
 }
 
 async function loadJobs() {
   let jobs = [];
-  try { jobs = await api("api/jobs"); } catch (e) { return schedulePoll(true); }
+  try {
+    jobs = await api("api/jobs");
+  } catch (e) {
+    return schedulePoll(true);
+  }
   state.cheer = state.cheer || new Set();
   for (const j of jobs) {
     const prev = state.seenStatus[j.id];
     if (prev && prev !== "done" && j.status === "done") {
       state.cheer.add(j.id);
+      if (j.seed && j.seed > 0) state.lastSeed = j.seed;
       setTimeout(() => { state.cheer.delete(j.id); renderJobs(); }, 4000);
     }
+    if (state.lastSeed < 0 && j.status === "done" && j.seed && j.seed > 0) state.lastSeed = j.seed;
     state.seenStatus[j.id] = j.status;
   }
   state.jobs = jobs;
@@ -519,35 +757,53 @@ async function loadJobs() {
 
 function renderJobs() {
   const list = $("#jobList");
-  // keep playing videos untouched: only re-render cards whose content changed
   const html = state.jobs.map(j => {
     const skill = j.skill ? (state.config?.skills.find(s => s.id === j.skill)?.title || j.skill) : "";
-    return `<div class="job" data-id="${j.id}">${jobMedia(j)}<div class="jbody">
-      <div class="jmeta"><span class="st ${j.status}">${STATUS[j.status]}</span>
-        <span class="task">${TASK_NAME[j.task] || "參考"}${j.extend ? "＋延伸" : ""}</span>
-        <span>${j.width ? `${j.width}×${j.height}` : `${j.aspect} ${j.resolution}`}</span>
-        ${j.mode === "image" ? `<span>${(j.refs || []).length} 張參考</span>` :
-          `<span>${j.seconds}s</span><span>${INTENSITY[j.intensity] || j.intensity}</span>${skill ? `<span>${esc(skill)}</span>` : ""}`}
-        <span>seed ${j.seed}</span><span>${new Date(j.created * 1000).toLocaleString()}</span></div>
+    const metaParts = [
+      `<span class="st ${j.status}">${STATUS[j.status] || j.status}</span>`,
+      `<span class="task">${TASK_NAME[j.task] || "مرجع"}${j.extend ? " + تمديد" : ""}</span>`,
+      j.width ? `<span><bdi>${j.width}×${j.height}</bdi></span>` : `<span><bdi>${esc(j.aspect || "")} ${esc(j.resolution || "")}</bdi></span>`,
+    ];
+    if (j.model_label) metaParts.push(`<span><bdi>${esc(j.model_label)}</bdi></span>`);
+    if (j.mode === "image") {
+      if (j.steps) metaParts.push(`<span>${fmtSteps(j.steps)}</span>`);
+      if (j.upscale && j.upscale !== "بدون") metaParts.push(`<span>${esc(j.upscale)}</span>`);
+      if (j.face_locked === true) metaParts.push(`<span>وُحّد الوجه ✓</span>`);
+      else if (j.face_locked === false && j.face_lock) metaParts.push(`<span>لم يُرصد وجه</span>`);
+    } else {
+      metaParts.push(`<span>${fmtSeconds(j.seconds)}</span>`);
+      metaParts.push(`<span>${INTENSITY[j.intensity] || j.intensity}</span>`);
+      if (skill) metaParts.push(`<span>${esc(skill)}</span>`);
+    }
+    if (j.seed && j.seed > 0) metaParts.push(`<span>بذرة <bdi>${j.seed}</bdi></span>`);
+
+    const isDoneImg = j.status === "done" && j.mode === "image";
+    return `<div class="job" data-id="${esc(j.id)}">${jobMedia(j)}<div class="jbody">
+      <div class="jmeta">${metaParts.join("")}</div>
       <div class="jprompt" title="${esc(j.prompt)}">${esc(j.prompt)}</div>
       ${j.error ? `<div class="error">${esc(j.error)}</div>` : ""}${j.join_error ? `<div class="error">${esc(j.join_error)}</div>` : ""}
       <div class="jactions">
-        <button class="pill small" data-act="reuse">載入設定</button>
-        <button class="pill small" data-act="copy">複製提示詞</button>
-        ${j.status === "done" && j.mode === "image" ? `<button class="pill small blue" data-act="tovideo" title="把這張圖當首格，直接生成影片">🎬 變成影片</button>` : ""}
-        ${j.status === "done" ? `<button class="pill small mint" data-act="tolib">＋加入素材庫</button>` : ""}
-        <button class="pill small" data-act="del">移除</button>
+        <button type="button" class="pill small" data-act="reuse">تحميل الإعدادات</button>
+        <button type="button" class="pill small" data-act="copy">نسخ الوصف</button>
+        ${isDoneImg ? `<button type="button" class="pill small" data-act="useref">اعتماد مرجعًا</button>` : ""}
+        ${isDoneImg ? `<button type="button" class="pill small" data-act="upscale">رفع الدقة ×2</button>` : ""}
+        ${isDoneImg ? `<button type="button" class="pill small blue" data-act="tovideo">تحويل إلى فيديو</button>` : ""}
+        ${j.status === "done" ? `<button type="button" class="pill small mint" data-act="tolib">إضافة إلى المكتبة</button>` : ""}
+        <button type="button" class="pill small" data-act="del">حذف</button>
       </div></div></div>`;
   });
+
   const cards = [...list.children].filter(c => c.classList.contains("job"));
   const same = cards.length === html.length && cards.every((c, i) => c.dataset.id === state.jobs[i].id);
   if (!same) {
-    list.innerHTML = html.join("") || `<div class="hint">還沒有作品，寫一段描述按下「生成影片」吧！</div>`;
+    list.innerHTML = html.join("") || `<div class="hint">لا توجد نتائج بعد؛ ابدأ توليد صورة أو فيديو لتظهر هنا.</div>`;
     [...list.children].forEach((c, i) => { if (html[i]) c.dataset.html = html[i]; });
     return;
   }
   html.forEach((h, i) => {
     if (cards[i].dataset.html !== h) {
+      const hasRange = cards[i].querySelector(".compare-range");
+      if (hasRange && document.activeElement === hasRange) return;
       const tmp = document.createElement("div");
       tmp.innerHTML = h;
       tmp.firstElementChild.dataset.html = h;
@@ -558,61 +814,98 @@ function renderJobs() {
 
 function schedulePoll(active) {
   clearTimeout(schedulePoll.timer);
-  schedulePoll.timer = setTimeout(loadJobs, active ? 2000 : 20000);
+  schedulePoll.timer = setTimeout(loadJobs, active ? 2000 : 18000);
 }
 
 function reuseJob(job) {
-  if (job.mode === "image") { state.imageSize = job.image_size || state.imageSize; setTop("image"); }
-  else { state.videoMode = job.mode || "ref"; setTop("video"); }
-  $("#prompt").value = job.prompt;
+  if (job.mode === "image") {
+    if (job.engine === "flux") {
+      state.imgEngine = "flux";
+      state.fluxSub = job.submode || "custom";
+      state.top = "image";
+      $("#fluxDesc").value = job.prompt || "";
+      $("#fluxSeed").value = job.seed > 0 ? job.seed : -1;
+      state.tray = (job.tray || []).filter(t => assetById(t.id));
+      refreshWorkspace();
+      toast("حُمّلت إعدادات الصورة");
+      return;
+    }
+    if (job.engine === "enhance") {
+      state.top = "enhance";
+      state.tray = (job.tray || []).filter(t => assetById(t.id));
+      refreshWorkspace();
+      toast("حُمّلت إعدادات التحسين");
+      return;
+    }
+    state.imgEngine = "ph3";
+    state.imageSize = job.image_size || state.imageSize;
+    setTop("image");
+  } else {
+    state.videoMode = job.mode || "ref";
+    setTop("video");
+  }
+  $("#prompt").value = job.prompt || "";
   state.tray = (job.tray || []).filter(t => assetById(t.id));
   state.first = job.first_id && assetById(job.first_id) ? job.first_id : null;
   state.last = job.last_id && assetById(job.last_id) ? job.last_id : null;
-  state.aspect = job.aspect; state.resolution = job.resolution; state.intensity = job.intensity;
-  $("#seconds").value = job.seconds; $("#secondsVal").textContent = job.seconds;
+  if (job.aspect) state.aspect = job.aspect;
+  if (job.resolution) state.resolution = job.resolution;
+  if (job.intensity) state.intensity = job.intensity;
+  if (job.seconds) { $("#seconds").value = job.seconds; $("#secondsVal").textContent = job.seconds; }
   $("#skill").value = job.skill || "";
-  $("#seed").value = job.seed;
+  $("#seed").value = job.seed > 0 ? job.seed : "";
   syncSegs();
-  renderTray(); renderSlots(); renderLibrary();
-  $("#rewriteText").value = job.final_prompt;
-  $("#rewriteBox").hidden = false;
+  renderTray();
+  renderSlots();
+  renderLibrary();
+  $("#rewriteText").value = job.final_prompt || "";
+  $("#rewriteBox").hidden = !job.final_prompt;
   state.rewriteSig = signature();
   markStale();
-  toast("已載入這次的設定（含最終提示詞）");
+  toast("حُمّلت الإعدادات والوصف النهائي");
 }
 
-// 🖼 → 🎬: the picture becomes the first frame of an I2VA clip. The rewriter sees the picture, so the
-// picture's own description is enough to start from; the current video settings (seconds, intensity) apply.
 async function imageToVideo(job) {
-  toast("把這張圖放進素材庫，當首格…");
+  toast("جارٍ إضافة الصورة إلى المكتبة لتحويلها إلى فيديو…");
   const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
   if (!assetById(item.id)) state.library.unshift(item);
   state.videoMode = "frames";
   setTop("video");
-  state.first = item.id; state.last = null; state.aspect = "auto";
-  syncSegs(); renderSlots();
-  $("#prompt").value = "讓這張圖自然地動起來，延續畫面裡的情境：" + job.prompt.replace(MENTION_RE, "").trim();
+  state.first = item.id;
+  state.last = null;
+  state.aspect = "auto";
+  syncSegs();
+  renderSlots();
+  $("#prompt").value = "Animate this picture naturally while preserving the scene and subject: " + (job.prompt || "").replace(MENTION_RE, "").trim();
   renderHighlight();
-  // the rewrite switch is off in the picture tab (local provider); wait until it is restored for video,
-  // otherwise this clip goes out with the raw Chinese description and H3 reads it aloud / burns subtitles
   await checkRewriter();
   await doGenerate();
 }
 
-// ------------------------------------------------------------ 🤖 短片 Agent
-const RUN_STATUS = { queued: "排隊中", planning: "規劃中", generating: "生成中", done: "完成", error: "失敗" };
-const SEG_STATUS = { waiting: "等待", rewriting: "改寫提示詞", generating: "生成中", done: "完成" };
+async function useResultAsRef(job) {
+  toast("جارٍ اعتماد النتيجة مرجعًا…");
+  const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
+  if (!assetById(item.id)) state.library.unshift(item);
+  state.tray = [{ id: item.id, use_audio: false, extend: false }];
+  renderLibrary();
+  renderTray();
+  toast("اعتُمدت النتيجة مرجعًا");
+}
+
+// ------------------------------------------------------------ short-film agent
+const RUN_STATUS = { queued: "بالانتظار", planning: "جارٍ التخطيط", generating: "قيد التوليد", done: "مكتمل", error: "تعذّر" };
+const SEG_STATUS = { waiting: "انتظار", rewriting: "تحسين الوصف", generating: "توليد", done: "مكتمل" };
 
 async function startAgent() {
   const prompt = $("#prompt").value.trim();
-  if (!prompt) throw new Error("請寫一句你想要的短片");
+  if (!prompt) throw new Error("اكتب فكرة الفيلم القصير أولًا");
   const images = state.tray.filter(t => assetById(t.id)?.kind === "image").map(t => t.id);
-  // the planner sees 圖片1..N in tray order, so "@圖片2" in the instruction already means the right picture
   await api("api/agent/start", {
-    instruction: prompt, images, total: +$("#agentSeconds").value, aspect: state.aspect,
-    resolution: state.resolution, intensity: state.intensity, planner: $("#agentPlanner").value,
+    instruction: prompt, images, total: +$("#agentSeconds").value,
+    aspect: state.aspect, resolution: state.resolution,
+    intensity: state.intensity, planner: $("#agentPlanner").value,
   });
-  toast("開始規劃短片 🤖");
+  toast("بدأ تخطيط الفيلم القصير");
   loadRuns();
 }
 
@@ -621,22 +914,29 @@ function runCard(r) {
   const meta = r.plan_meta;
   const segs = (plan.segments || []).map((s, i) => {
     const st = (r.segments || [])[i]?.status || "waiting";
-    const lines = (s.dialogue || []).filter(d => d.line).map(d => `<div class="line">${esc(d.who)}：「${esc(d.line)}」</div>`).join("");
-    return `<div class="aseg"><div><div class="sno">第 ${i + 1} 段</div><div>${s.seconds}s</div><span class="sst ${st}">${SEG_STATUS[st] || st}</span></div>
-      <div>${esc(s.action)}${lines}<div class="hint">結尾：${esc(s.end_state)}</div></div></div>`;
+    const lines = (s.dialogue || []).filter(d => d.line).map(d => `<div class="line">${esc(d.who)}: «${esc(d.line)}»</div>`).join("");
+    return `<div class="aseg"><div><div class="sno">المقطع ${i + 1}</div><div><bdi>${s.seconds}s</bdi></div><span class="sst ${st}">${SEG_STATUS[st] || st}</span></div>
+      <div>${esc(s.action)}${lines}<div class="hint">النهاية: ${esc(s.end_state)}</div></div></div>`;
   }).join("");
-  const fin = r.final?.full_video ? `outputs/${r.final.full_video}` : r.final?.video ? viewUrl(r.final.video) : "";
-  return `<div class="run" data-id="${r.id}">
-    <h3>${esc(plan.title || r.instruction.slice(0, 30))}</h3>
+  const fin = r.final?.full_video ? safeOutUrl(r.final.full_video) : (r.final?.video ? viewUrl(r.final.video) : "");
+  return `<div class="run" data-id="${esc(r.id)}">
+    <h3>${esc(plan.title || r.instruction.slice(0, 34))}</h3>
     ${plan.logline ? `<div class="logline">${esc(plan.logline)}</div>` : ""}
-    <div class="rmeta"><span>${RUN_STATUS[r.status] || r.status}</span><span>${r.total} 秒</span><span>${r.aspect} ${r.resolution}</span>
-      <span>${r.planner === "gemini" ? "💎 Gemini" : "🧠 本地 MoE"}</span>
-      ${meta ? `<span>規劃 ${meta.seconds} 秒・${meta.rounds} 輪</span>` : ""}</div>
+    <div class="rmeta">
+      <span>${RUN_STATUS[r.status] || r.status}</span>
+      <span>${fmtSeconds(r.total)}</span>
+      <span><bdi>${esc(r.aspect)} ${esc(r.resolution)}</bdi></span>
+      <span>${r.planner === "gemini" ? "Gemini" : "OpenAI"}</span>
+      ${meta ? `<span>التخطيط: ${fmtSeconds(meta.seconds)}</span>` : ""}
+    </div>
     ${r.error ? `<div class="error">${esc(r.error)}</div>` : ""}
     ${fin ? `<video controls preload="metadata" src="${fin}"></video>` : ""}
     ${segs}
-    ${r.status === "planning" || r.status === "generating" ? `<div class="revise"><button class="pill small" data-ract="stop">停止</button></div>` :
-      r.plan ? `<div class="revise"><input placeholder="想改什麼？例：第二段改成下雨，她撐著傘" maxlength="200"><button class="pill small blue" data-ract="revise">✏️ 修改</button></div>` : ""}
+    ${(r.status === "planning" || r.status === "generating")
+      ? `<div class="revise"><button type="button" class="pill small" data-ract="stop">إيقاف</button></div>`
+      : r.plan
+        ? `<div class="revise"><input placeholder="صف التعديل المطلوب (مثال: اجعل المقطع الثاني ممطرًا)" maxlength="200"><button type="button" class="pill small blue" data-ract="revise">تعديل</button></div>`
+        : ""}
     <div class="rlog">${(r.log || []).slice(-4).map(l => esc(l[1])).join("<br>")}</div></div>`;
 }
 
@@ -646,33 +946,57 @@ async function loadRuns() {
   let runs = [];
   try { runs = await api("api/agent/runs"); } catch (e) { return; }
   const panel = $("#agentPanel");
-  const html = runs.slice(0, 5).map(runCard).join("") || `<div class="hint">還沒有短片。放幾張參考圖、寫一句話，按「🤖 開始做短片」。</div>`;
-  // keep a typed revision and a playing video intact: only redraw when something changed
+  const html = runs.slice(0, 5).map(runCard).join("") || `<div class="hint">لا توجد أفلام بعد؛ أضف صورًا مرجعية واكتب فكرتك ثم اضغط «بدء الفيلم القصير».</div>`;
   const el = document.activeElement;
   const typing = panel.contains(el) && el.tagName === "INPUT" && el.value;
   const playing = [...panel.querySelectorAll("video")].some(v => !v.paused);
-  if (panel.dataset.html !== html && !typing && !playing) { panel.innerHTML = html; panel.dataset.html = html; }
+  if (panel.dataset.html !== html && !typing && !playing) {
+    panel.innerHTML = html;
+    panel.dataset.html = html;
+  }
   const active = runs.some(r => ["queued", "planning", "generating"].includes(r.status));
   loadRuns.t = setTimeout(loadRuns, active ? 3000 : 15000);
 }
 
-// ------------------------------------------------------------ settings
+// ------------------------------------------------------------ config & models manager
+function populateFluxControls() {
+  const f = state.config.flux;
+  $("#fluxPoseList").innerHTML = f.poses.map(p => `<option value="${esc(p.label)}">`).join("");
+  $("#fluxOutfitList").innerHTML = f.outfits.map(o => `<option value="${esc(o.label)}">`).join("");
+  $("#fluxPlaceList").innerHTML = f.places.map(p => `<option value="${esc(p.label)}">`).join("");
+  if (!$("#fluxPose").value) $("#fluxPose").value = f.poses[0]?.label || "";
+  if (!$("#fluxOutfitPreset").value) $("#fluxOutfitPreset").value = f.outfits[0]?.label || "";
+  if (!$("#fluxPlace").value) $("#fluxPlace").value = f.places[0]?.label || "";
+  $("#fluxSizeSeg").innerHTML = f.sizes.map(v => `<button type="button" data-v="${esc(v)}">${esc(v)}</button>`).join("");
+  $("#fluxQualitySeg").innerHTML = f.modes.map(v => `<button type="button" data-v="${esc(v)}">${esc(v)}</button>`).join("");
+  $("#enhanceModeSeg").innerHTML = f.enhance_modes.map(v => `<button type="button" data-v="${esc(v)}">${esc(v)}</button>`).join("");
+  $("#fluxUpscale").innerHTML = f.upscales.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  $("#fluxNeg").value = f.default_negative || "";
+  const extraLoras = ["بدون"].concat(state.config.installed_loras || []);
+  $("#fluxExtraLora").innerHTML = extraLoras.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  $("#dlType").innerHTML = (state.config.model_types || []).map(t => `<option value="${esc(t.id)}">${esc(t.title)}</option>`).join("");
+}
+
 async function loadConfig() {
   state.config = await api("api/config");
-  $("#skill").innerHTML = `<option value="">不使用</option>` +
-    state.config.skills.map(s => `<option value="${s.id}">${esc(s.title)}</option>`).join("");
-  $("#aspectSeg").innerHTML = `<button data-v="auto" title="頭尾格跟著首格、延伸跟著原片；生圖跟著第一張參考圖">自動</button>` +
-    state.config.aspects.map(a => `<button data-v="${a}">${a}</button>`).join("");
-  $("#imgSizeSeg").innerHTML = (state.config.image_sizes || []).map(v => `<button data-v="${v}">${v}</button>`).join("");
+  $("#btnLogout").hidden = !state.config.auth_enabled;
+  $("#skill").innerHTML = `<option value="">دون أسلوب</option>` +
+    state.config.skills.map(s => `<option value="${esc(s.id)}">${esc(s.title)}</option>`).join("");
+  $("#aspectSeg").innerHTML = `<button type="button" data-v="auto">تلقائي</button>` +
+    state.config.aspects.map(a => `<button type="button" data-v="${esc(a)}"><bdi>${esc(a)}</bdi></button>`).join("");
+  $("#imgSizeSeg").innerHTML = (state.config.image_sizes || []).map(v => `<button type="button" data-v="${esc(v)}"><bdi>${esc(v)}</bdi></button>`).join("");
+  populateFluxControls();
+  const caps = state.config.capabilities || {};
+  if (!caps.flux_klein && caps.ph3) state.imgEngine = "ph3";
   syncSegs();
+  updateEngineStatusHint();
   checkRewriter();
 }
 
-// The rewriter is optional (Colab can skip its 7 GB download): without it, the switch turns off.
 async function checkRewriter() {
   const rw = state.config.config.rewriter;
-  // pictures are rewritten with Qwen's own spec, which only remote providers run (the local 9B is H3-only)
-  const imageLocal = state.mode === "image" && (rw.provider || "local") === "local";
+  const isPh3 = state.top === "image" && state.imgEngine === "ph3";
+  const imageLocal = isPh3 && (rw.provider || "local") === "local";
   let ok = !imageLocal && rw.provider && rw.provider !== "local";
   if (!ok && !imageLocal) {
     let models = [];
@@ -684,19 +1008,32 @@ async function checkRewriter() {
   else if (sw.disabled) sw.checked = true;
   sw.disabled = !ok;
   $("#btnRewrite").disabled = !ok;
-  sw.closest("label").title = ok ? "" : imageLocal ? "圖片的改寫要用 Gemini 或 OpenAI 端點（本地 9B 是影片專用）；Qwen 直接看得懂你的描述"
-    : "沒有安裝本地改寫模型：可以在設定改用 Gemini 或 OpenAI 端點，或直接用你寫的描述生成";
-  const name = { local: "本地小模型", gemini: "Gemini", openai: "OpenAI 端點" }[rw.provider || "local"];
-  sw.closest("label").lastChild.textContent = ` ✨ 提示詞改寫（${name}）`;
+  sw.closest("label").title = ok ? "" : imageLocal
+    ? "تحسين وصف الصور يحتاج إلى Gemini أو OpenAI"
+    : "نموذج التحسين المحلي غير مثبّت؛ اختر Gemini أو OpenAI في الإعدادات";
+  const name = { local: "محلي", gemini: "Gemini", openai: "OpenAI" }[rw.provider || "local"];
+  sw.closest("label").lastChild.textContent = ` تحسين الوصف تلقائيًا (${name})`;
 }
 
 function syncSegs() {
-  for (const [id, key] of [["#aspectSeg", "aspect"], ["#resSeg", "resolution"], ["#intensitySeg", "intensity"], ["#imgSizeSeg", "imageSize"]])
-    for (const b of $(id).children) b.classList.toggle("active", b.dataset.v === state[key]);
+  const pairs = [
+    ["#aspectSeg", "aspect"],
+    ["#resSeg", "resolution"],
+    ["#intensitySeg", "intensity"],
+    ["#imgSizeSeg", "imageSize"],
+    ["#imgEngineSeg", "imgEngine"],
+    ["#fluxSizeSeg", "fluxSize"],
+    ["#fluxQualitySeg", "fluxQuality"],
+    ["#enhanceModeSeg", "enhanceMode"],
+  ];
+  for (const [id, key] of pairs) {
+    const el = $(id);
+    if (!el) continue;
+    for (const b of el.children) b.classList.toggle("active", b.dataset.v === state[key]);
+  }
 }
 
 const GEMINI_DEFAULTS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4-26b-a4b-it"];
-
 function setDatalist(id, names) {
   $(id).innerHTML = [...new Set(names)].map(n => `<option value="${esc(n)}">`).join("");
 }
@@ -709,14 +1046,14 @@ function showProvider(p) {
 function keyPlaceholder(el, has) {
   el.value = "";
   el.dataset.clear = "";
-  el.placeholder = has ? "已儲存（留空＝繼續使用）" : "貼上 API 金鑰";
+  el.placeholder = has ? "محفوظ (اتركه فارغًا للإبقاء عليه)" : "أدخل مفتاح API";
 }
 
 async function openSettings() {
   const { config: c, lora_nodes } = state.config;
   const rw = c.rewriter;
   let models = [];
-  try { models = await api("api/models"); } catch (e) { toast(e.message, true); }
+  try { models = await api("api/models"); } catch (e) { /* ComfyUI might be offline */ }
   if (!models.includes(rw.model)) models.unshift(rw.model);
   $("#cfgModel").innerHTML = models.map(m => `<option ${m === rw.model ? "selected" : ""}>${esc(m)}</option>`).join("");
   $("#cfgThinking").checked = rw.thinking;
@@ -734,14 +1071,15 @@ async function openSettings() {
   for (const id of ["#gemResult", "#oaResult"]) { $(id).textContent = ""; $(id).className = "vres"; }
   showProvider(rw.provider || "local");
   $("#cfgUrl").value = c.comfy_url;
-  $("#cfgLoras").innerHTML = lora_nodes.map(l => `
-    <div class="lora-row"><span class="lname" title="${esc(l.name)}">${esc(l.name)} <span class="hint">×${(+l.strength).toFixed(2)}</span></span>
-      <select data-lora="${l.id}"><option value="drama">文戲（常駐）</option><option value="action" ${c.loras.action.includes(l.id) ? "selected" : ""}>動作</option></select></div>`).join("");
+  $("#cfgLoras").innerHTML = (lora_nodes || []).map(l => `
+    <div class="lora-row">
+      <span class="lname" title="${esc(l.name)}"><bdi>${esc(l.name)}</bdi> <span class="hint"><bdi>×${(+l.strength).toFixed(2)}</bdi></span></span>
+      <select data-lora="${esc(l.id)}"><option value="drama">دراما (ثابت)</option><option value="action" ${c.loras.action.includes(l.id) ? "selected" : ""}>حركة</option></select>
+    </div>`).join("");
   $("#settings").showModal();
 }
 
 function keyValue(el) { return el.dataset.clear ? "__CLEAR__" : el.value.trim(); }
-
 function providerForm(p) {
   if (p === "gemini") return { api_key: $("#cfgGemKey").value.trim(), model: $("#cfgGemModel").value.trim() };
   return { base_url: $("#cfgOaUrl").value.trim(), api_key: $("#cfgOaKey").value.trim(), model: $("#cfgOaModel").value.trim() };
@@ -749,14 +1087,16 @@ function providerForm(p) {
 
 async function verifyProvider(p) {
   const out = $(p === "gemini" ? "#gemResult" : "#oaResult");
-  out.className = "vres"; out.textContent = "連線中…";
+  out.className = "vres";
+  out.textContent = "جارٍ التحقق…";
   try {
     const r = await api("api/rewriter/test", { provider: p, conf: providerForm(p) });
     out.className = "vres ok";
-    out.textContent = `✅ 端點活著（${(r.ms / 1000).toFixed(1)} 秒，回覆「${r.reply}」）` + (r.models.length ? `，清單抓到 ${r.models.length} 個模型` : "");
+    out.textContent = `متصل (${fmtSeconds((r.ms / 1000).toFixed(1))})` + (r.models.length ? ` · ${r.models.length} نموذج متاح` : "");
     if (r.models.length) setDatalist(p === "gemini" ? "#gemModels" : "#oaModels", (p === "gemini" ? GEMINI_DEFAULTS : []).concat(r.models));
   } catch (e) {
-    out.className = "vres bad"; out.textContent = "❌ " + e.message;
+    out.className = "vres bad";
+    out.textContent = e.message;
   }
 }
 
@@ -772,32 +1112,103 @@ async function saveSettings() {
   });
   c.comfy_url = $("#cfgUrl").value.trim();
   const sel = [...document.querySelectorAll("[data-lora]")];
-  c.loras = { drama: sel.filter(s => s.value === "drama").map(s => s.dataset.lora), action: sel.filter(s => s.value === "action").map(s => s.dataset.lora) };
+  c.loras = {
+    drama: sel.filter(s => s.value === "drama").map(s => s.dataset.lora),
+    action: sel.filter(s => s.value === "action").map(s => s.dataset.lora),
+  };
   await api("api/config", c);
   await loadConfig();
-  toast("設定已儲存");
+  toast("حُفظت الإعدادات");
+}
+
+function renderInstalledModels(data) {
+  const box = $("#installedModels");
+  box.innerHTML = (data.groups || []).map(g => {
+    const chips = g.files.length
+      ? g.files.map(f => `<span class="model-chip"><bdi>${esc(f.name)} (${f.size_mb} MB)</bdi></span>`).join("")
+      : `<span class="hint">لا توجد ملفات</span>`;
+    return `<div class="model-group"><div class="model-group-title">${esc(g.title)} (${g.files.length})</div><div class="model-chips">${chips}</div></div>`;
+  }).join("");
+  if (state.config) {
+    state.config.installed_loras = data.loras || [];
+    state.config.capabilities = data.capabilities || {};
+    const cur = $("#fluxExtraLora").value;
+    $("#fluxExtraLora").innerHTML = ["بدون"].concat(data.loras || []).map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    $("#fluxExtraLora").value = (data.loras || []).includes(cur) ? cur : "بدون";
+    updateEngineStatusHint();
+  }
+}
+
+async function refreshModelsDialog() {
+  const data = await api("api/models/installed");
+  renderInstalledModels(data);
+  const st = data.download;
+  if (st) {
+    const banner = $("#dlStatus");
+    banner.textContent = st.message || "جاهز لتنزيل النماذج.";
+    banner.className = "status-banner" + (st.status === "done" ? " ok" : st.status === "error" ? " err" : "");
+    if (st.running) pollModelDownload();
+  }
+}
+
+function pollModelDownload() {
+  clearTimeout(pollModelDownload.t);
+  pollModelDownload.t = setTimeout(async () => {
+    try {
+      const st = await api("api/models/download/status");
+      const banner = $("#dlStatus");
+      banner.textContent = st.message;
+      banner.className = "status-banner" + (st.status === "done" ? " ok" : st.status === "error" ? " err" : "");
+      if (st.running) pollModelDownload();
+      else await refreshModelsDialog();
+    } catch (e) { /* ignore transient poll errors */ }
+  }, 1500);
+}
+
+async function openModelsDialog() {
+  await refreshModelsDialog().catch(e => toast(e.message, true));
+  $("#modelsDialog").showModal();
 }
 
 async function checkComfy() {
   const el = $("#comfyStatus");
   try {
     await api("api/models");
-    el.textContent = "ComfyUI 已連線"; el.className = "pill status ok";
+    el.textContent = "المحرك متصل";
+    el.className = "pill status ok";
   } catch (e) {
-    el.textContent = "ComfyUI 未連線"; el.className = "pill status bad";
+    el.textContent = "المحرك غير متصل";
+    el.className = "pill status bad";
   }
 }
 
 // ------------------------------------------------------------ wiring
+function installDialogLightDismissFallback() {
+  if ("closedBy" in HTMLDialogElement.prototype) return;
+  const outside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", e => { pressedOutside = outside(e, dialog); });
+    dialog.addEventListener("pointerup", e => { if (pressedOutside && outside(e, dialog)) dialog.close(); });
+  }
+}
+
 function bind() {
+  installDialogLightDismissFallback();
+  for (const d of document.querySelectorAll("dialog")) {
+    d.addEventListener("close", () => { d.returnValue = ""; });
+  }
+
   $("#fileInput").addEventListener("change", e => { uploadFiles([...e.target.files]); e.target.value = ""; });
   const dz = $("#dropZone");
   const isFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
   for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, e => { e.preventDefault(); if (isFiles(e)) dz.classList.add("over"); });
   for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("over"); });
-  document.addEventListener("drop", e => isFiles(e) && e.dataTransfer.files.length && uploadFiles([...e.dataTransfer.files]));
+  document.addEventListener("drop", e => { if (isFiles(e) && e.dataTransfer.files.length) uploadFiles([...e.dataTransfer.files]); });
 
-  // library folders: drag a card onto a folder (or onto 🧸 全部素材 to take it out)
   const lib = $(".library");
   lib.addEventListener("dragstart", e => {
     const card = e.target.closest?.(".card");
@@ -823,37 +1234,27 @@ function bind() {
   });
   $("#crumbs").addEventListener("click", e => { if (e.target.dataset.crumb === "root") { state.folder = null; renderLibrary(); } });
   $("#btnNewFolder").addEventListener("click", () => {
-    const name = prompt("資料夾名稱（例：第三晚短劇、角色定裝）", "新資料夾");
+    const name = prompt("اسم المجلد الجديد", "مجلد جديد");
     if (name !== null) folderAction({ action: "create", name }).catch(err => toast(err.message, true));
   });
 
-  // settings: provider tabs, verify, clear stored keys, fast-mode hint
-  $("#cfgProvider").addEventListener("change", e => showProvider(e.target.value));
-  $("#settings").addEventListener("click", e => {
-    if (e.target.dataset.verify) verifyProvider(e.target.dataset.verify);
-    const k = e.target.dataset.clearKey;
-    if (k) {
-      const el = $(k === "gemini" ? "#cfgGemKey" : "#cfgOaKey");
-      el.value = ""; el.dataset.clear = "1"; el.placeholder = "儲存後會刪除已存的金鑰";
-    }
-  });
-  for (const id of ["#cfgGemKey", "#cfgOaKey"]) $(id).addEventListener("input", e => (e.target.dataset.clear = ""));
-  $("#fastMode").addEventListener("change", e => ($("#fastHint").textContent = e.target.checked ? "8 步" : "12 步"));
-
-  $("#projGrid").addEventListener("click", e => {
-    const c = e.target.closest("[data-proj]");
-    if (c) location.href = projectUrl("p=" + encodeURIComponent(c.dataset.proj));
-    if (e.target.closest("[data-proj-new]")) newProjectFromIdea();
-  });
-  $("#btnNewProject").addEventListener("click", newProjectFromIdea);
-  $("#topTabs").addEventListener("click", e => { const b = e.target.closest("[data-top]"); if (b && !b.disabled) setTop(b.dataset.top); });
+  $("#topTabs").addEventListener("click", e => { const b = e.target.closest("[data-top]"); if (b) setTop(b.dataset.top); });
   $("#modeTabs").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
+  $("#fluxSubModes").addEventListener("click", e => {
+    const b = e.target.closest("[data-flux]");
+    if (b) { state.fluxSub = b.dataset.flux; syncFluxSubMode(); }
+  });
+  $("#imgEngineSeg").addEventListener("click", e => {
+    const b = e.target.closest("[data-v]");
+    if (b) { state.imgEngine = b.dataset.v; syncSegs(); refreshWorkspace(); }
+  });
   $("#libTabs").addEventListener("click", e => {
     if (!e.target.dataset.kind) return;
     state.libKind = e.target.dataset.kind;
     for (const b of $("#libTabs").children) b.classList.toggle("active", b === e.target);
     renderLibrary();
   });
+
   $("#libGrid").addEventListener("click", async e => {
     const folderEl = e.target.closest(".folder");
     if (folderEl) {
@@ -862,15 +1263,17 @@ function bind() {
       const f = state.folders.find(x => x.id === fid);
       if (fact === "open") { state.folder = fid; renderLibrary(); }
       if (fact === "rename") {
-        const name = prompt("新的資料夾名稱", f.name);
+        const name = prompt("الاسم الجديد للمجلد", f.name);
         if (name) folderAction({ action: "rename", id: fid, name }).catch(err => toast(err.message, true));
       }
-      if (fact === "delete" && confirm(`刪除資料夾「${f.name}」？裡面的素材不會被刪，會移回全部素材。`))
+      if (fact === "delete" && confirm(`هل تحذف المجلد «${f.name}»؟ ستعود عناصره إلى كل الوسائط.`)) {
         folderAction({ action: "delete", id: fid }).catch(err => toast(err.message, true));
+      }
       return;
     }
     const act = e.target.dataset.act;
     const id = e.target.closest(".card")?.dataset.id;
+    if (!act || !id) return;
     if (act === "add") addToTray(id);
     if (act === "first" || act === "last") {
       const other = act === "first" ? "last" : "first";
@@ -878,13 +1281,14 @@ function bind() {
       state[act] = id;
       renderSlots();
     }
-    if (act === "del" && confirm("確定要從素材庫刪除這個素材？")) {
+    if (act === "del" && confirm("هل تحذف هذا العنصر من المكتبة؟")) {
       await api("api/library/delete", { id });
       const i = state.tray.findIndex(t => t.id === id);
       if (i >= 0) removeFromTray(i);
       await loadLibrary();
     }
   });
+
   $("#framesArea").addEventListener("click", e => {
     const slot = e.target.dataset.clear;
     if (slot) { state[slot] = null; renderSlots(); }
@@ -897,14 +1301,16 @@ function bind() {
     if (e.target.dataset.act === "insert") insertMention(trayLabels()[i].label);
   });
   $("#tray").addEventListener("change", e => {
-    const i = +e.target.closest(".chip").dataset.i;
+    const chip = e.target.closest(".chip");
+    if (!chip) return;
+    const i = +chip.dataset.i;
     if (e.target.dataset.act === "vaudio") state.tray[i].use_audio = e.target.checked;
     if (e.target.dataset.act === "extend") setExtend(i, e.target.checked);
   });
 
   const ta = $("#prompt");
   ta.addEventListener("input", () => { renderHighlight(); updateMentionMenu(); markStale(); });
-  ta.addEventListener("scroll", () => ($("#editorBackdrop").scrollTop = ta.scrollTop));
+  ta.addEventListener("scroll", () => { $("#editorBackdrop").scrollTop = ta.scrollTop; });
   ta.addEventListener("click", updateMentionMenu);
   ta.addEventListener("blur", () => setTimeout(closeMenu, 150));
   ta.addEventListener("keydown", e => {
@@ -918,67 +1324,161 @@ function bind() {
       insertMention(menu.items[menu.index].label, menu.start);
     } else if (e.key === "Escape") closeMenu();
   });
-  new ResizeObserver(() => ($("#editorBackdrop").style.height = ta.offsetHeight + "px")).observe(ta);
+  new ResizeObserver(() => { $("#editorBackdrop").style.height = ta.offsetHeight + "px"; }).observe(ta);
   $("#mentionMenu").addEventListener("mousedown", e => {
     const mi = e.target.closest(".mi");
     if (mi) { e.preventDefault(); insertMention(menu.items[+mi.dataset.i].label, menu.start); }
   });
 
-  for (const [id, key] of [["#aspectSeg", "aspect"], ["#resSeg", "resolution"], ["#intensitySeg", "intensity"], ["#imgSizeSeg", "imageSize"]])
-    $(id).addEventListener("click", e => { if (e.target.dataset.v) { state[key] = e.target.dataset.v; syncSegs(); } });
+  for (const [id, key] of [
+    ["#aspectSeg", "aspect"], ["#resSeg", "resolution"], ["#intensitySeg", "intensity"],
+    ["#imgSizeSeg", "imageSize"], ["#fluxSizeSeg", "fluxSize"],
+    ["#fluxQualitySeg", "fluxQuality"], ["#enhanceModeSeg", "enhanceMode"],
+  ]) {
+    $(id).addEventListener("click", e => {
+      const b = e.target.closest("[data-v]");
+      if (b) { state[key] = b.dataset.v; syncSegs(); }
+    });
+  }
+
+  $("#fluxRealLora").addEventListener("input", e => { $("#fluxRealVal").textContent = e.target.value; });
+  $("#fluxExtraStr").addEventListener("input", e => { $("#fluxExtraVal").textContent = e.target.value; });
+  $("#enhanceDenoise").addEventListener("input", e => { $("#enhanceDenoiseVal").textContent = e.target.value; });
+  $("#btnLockLastSeed").addEventListener("click", () => {
+    if (state.lastSeed > 0) {
+      $("#fluxSeed").value = state.lastSeed;
+      toast(`اعتُمدت البذرة ${state.lastSeed}`);
+    } else {
+      toast("لا توجد بذرة سابقة بعد", true);
+    }
+  });
+
   $("#seconds").addEventListener("input", e => { $("#secondsVal").textContent = e.target.value; markStale(); });
   $("#skill").addEventListener("change", markStale);
+  $("#fastMode").addEventListener("change", e => { $("#fastHint").textContent = e.target.checked ? "8 خطوات" : "12 خطوةً"; });
   $("#btnRewrite").addEventListener("click", () => doRewrite().catch(e => toast(e.message, true)));
   $("#btnGenerate").addEventListener("click", doGenerate);
   $("#btnAgent").addEventListener("click", () => startAgent().catch(e => toast(e.message, true)));
-  $("#agentSeconds").addEventListener("input", e => ($("#agentSecondsVal").textContent = e.target.value));
+  $("#agentSeconds").addEventListener("input", e => { $("#agentSecondsVal").textContent = e.target.value; });
+
   $("#agentPanel").addEventListener("click", e => {
     const run = e.target.closest(".run")?.dataset.id;
     const act = e.target.dataset.ract;
     if (!run || !act) return;
     if (act === "revise") {
       const input = e.target.closest(".run").querySelector(".revise input");
-      if (!input.value.trim()) return toast("寫一句想怎麼改", true);
-      api("api/agent/revise", { id: run, message: input.value.trim() }).then(() => { input.value = ""; toast("收到，重新規劃中…"); loadRuns(); })
-        .catch(err => toast(err.message, true));
+      if (!input.value.trim()) return toast("اكتب التعديل المطلوب أولًا", true);
+      api("api/agent/revise", { id: run, message: input.value.trim() }).then(() => {
+        input.value = "";
+        toast("أُرسل التعديل؛ جارٍ إعادة التخطيط…");
+        loadRuns();
+      }).catch(err => toast(err.message, true));
     }
-    if (act === "stop") api("api/agent/stop", { id: run }).then(() => toast("會在這一段做完後停下")).catch(err => toast(err.message, true));
+    if (act === "stop") {
+      api("api/agent/stop", { id: run }).then(() => toast("سيتوقف بعد انتهاء المقطع الحالي")).catch(err => toast(err.message, true));
+    }
   });
 
+  $("#jobList").addEventListener("input", e => {
+    if (e.target.classList.contains("compare-range")) {
+      e.target.closest(".compare-wrap")?.style.setProperty("--pos", e.target.value + "%");
+    }
+  });
   $("#jobList").addEventListener("click", async e => {
     const card = e.target.closest(".job");
     const job = state.jobs.find(j => j.id === card?.dataset.id);
     if (!job) return;
     if (e.target.dataset.tab) { state.videoTab[job.id] = e.target.dataset.tab; renderJobs(); return; }
+    const bbtn = e.target.closest("[data-bidx]");
+    if (bbtn) { state.batchSel[job.id] = +bbtn.dataset.bidx; renderJobs(); return; }
     const act = e.target.dataset.act;
     try {
       if (act === "reuse") reuseJob(job);
-      if (act === "copy") { await navigator.clipboard.writeText(job.final_prompt); toast("已複製"); }
+      if (act === "copy") { await navigator.clipboard.writeText(job.final_prompt || job.prompt || ""); toast("نُسخ الوصف"); }
+      if (act === "useref") await useResultAsRef(job);
+      if (act === "upscale") {
+        await api("api/jobs/upscale", { id: job.id });
+        toast("أُرسل طلب رفع الدقة ×2");
+        await loadJobs();
+      }
       if (act === "tolib") {
-        toast("加入素材庫中…");
+        toast("جارٍ الإضافة إلى المكتبة…");
         const item = await api("api/library/from_job", { id: job.id, folder: state.folder });
-        state.library.unshift(item);
+        if (!assetById(item.id)) state.library.unshift(item);
         renderLibrary();
-        toast("已加入素材庫，可以拿來延伸或當參考 🧵");
+        toast("أُضيف العنصر إلى المكتبة");
       }
       if (act === "tovideo") await imageToVideo(job);
       if (act === "del") { await api("api/jobs/delete", { id: job.id }); loadJobs(); }
     } catch (err) { toast(err.message, true); }
   });
 
+  // Top bar utility buttons
+  $("#btnInterrupt").addEventListener("click", async () => {
+    try { await api("api/interrupt", {}); toast("أُرسل أمر إيقاف التوليد"); }
+    catch (e) { toast(e.message, true); }
+  });
+  $("#btnFreeVram").addEventListener("click", async () => {
+    try { await api("api/free", {}); toast("أُفرغت ذاكرة البطاقة"); }
+    catch (e) { toast(e.message, true); }
+  });
+  $("#btnLogout").addEventListener("click", async () => {
+    await api("api/logout", {}).catch(() => {});
+    location.reload();
+  });
+
+  // Settings dialog
+  $("#cfgProvider").addEventListener("change", e => showProvider(e.target.value));
+  $("#settings").addEventListener("click", e => {
+    if (e.target.dataset.verify) verifyProvider(e.target.dataset.verify);
+    const k = e.target.dataset.clearKey;
+    if (k) {
+      const el = $(k === "gemini" ? "#cfgGemKey" : "#cfgOaKey");
+      el.value = "";
+      el.dataset.clear = "1";
+      el.placeholder = "سيُحذف المفتاح عند الحفظ";
+    }
+  });
+  for (const id of ["#cfgGemKey", "#cfgOaKey"]) {
+    $(id).addEventListener("input", e => { e.target.dataset.clear = ""; });
+  }
   $("#openSettings").addEventListener("click", openSettings);
-  $("#saveSettings").addEventListener("click", e => { e.preventDefault(); saveSettings().then(() => $("#settings").close()).catch(err => toast(err.message, true)); });
+  $("#saveSettings").addEventListener("click", e => {
+    e.preventDefault();
+    saveSettings().then(() => $("#settings").close()).catch(err => toast(err.message, true));
+  });
+
+  // Models manager dialog
+  $("#openModels").addEventListener("click", openModelsDialog);
+  $("#dlRefreshBtn").addEventListener("click", () => refreshModelsDialog().catch(e => toast(e.message, true)));
+  $("#dlStartBtn").addEventListener("click", async () => {
+    try {
+      const st = await api("api/models/download", {
+        model_type: $("#dlType").value,
+        url: $("#dlUrl").value.trim(),
+        name: $("#dlName").value.trim(),
+        civitai_key: $("#dlKey").value.trim(),
+      });
+      $("#dlStatus").textContent = st.message;
+      $("#dlStatus").className = "status-banner";
+      $("#dlKey").value = "";
+      pollModelDownload();
+    } catch (e) {
+      $("#dlStatus").textContent = e.message;
+      $("#dlStatus").className = "status-banner err";
+    }
+  });
 }
 
 (async function init() {
   bind();
-  setMode("ref");
-  document.querySelector(".proj-tab").hidden = !IN_CREATIVEBOX;
-  if (IN_CREATIVEBOX && location.hash === "#projects") setTop("projects");
   try {
     await loadConfig();
     await loadLibrary();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    toast(e.message, true);
+  }
+  refreshWorkspace();
   loadJobs();
   checkComfy();
   setInterval(checkComfy, 30000);

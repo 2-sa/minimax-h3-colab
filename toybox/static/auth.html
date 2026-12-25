@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تسجيل الدخول — استوديو ريم × H3</title>
+<link rel="icon" href="static/img/mascot.png">
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body class="auth-page">
+<main class="auth-card">
+  <div class="auth-head">
+    <img class="brand-mascot" src="static/img/mascot.png" alt="">
+    <h1>استوديو ريم × H3</h1>
+    <p class="hint">أدخل رمز الوصول المعروض في خلية Cloudflare للانتقال إلى مساحة العمل.</p>
+  </div>
+  <form id="authForm" class="auth-form">
+    <label for="tokenInput">رمز الوصول</label>
+    <input id="tokenInput" type="password" dir="ltr" autocomplete="current-password" required autofocus placeholder="أدخل رمز الجلسة">
+    <div id="authError" class="auth-error" role="alert" aria-live="polite" hidden></div>
+    <button id="authSubmit" type="submit" class="pill big blue">دخول</button>
+  </form>
+</main>
+<script src="static/auth.js"></script>
+</body>
+</html>

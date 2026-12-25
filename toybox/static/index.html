@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>H3 Toybox</title>
+<title>استوديو ريم × H3 — Toybox العربي</title>
 <link rel="icon" href="static/img/mascot.png">
 <link rel="stylesheet" href="static/style.css">
 </head>
@@ -11,219 +11,418 @@
 <header class="topbar">
   <div class="brand">
     <img class="brand-mascot" src="static/img/mascot.png" alt="">
-    <h1 class="rainbow"><span>H</span><span>3</span> <span>T</span><span>o</span><span>y</span><span>b</span><span>o</span><span>x</span></h1>
-    <small>把想像丟進玩具箱，搖一搖就變成影片</small>
+    <div>
+      <h1 class="brand-title">استوديو ريم × H3</h1>
+      <small>مساحة عربية موحّدة لتوليد الصور والفيديو وتحسينها</small>
+    </div>
   </div>
-  <div class="topbar-right">
-    <span id="comfyStatus" class="pill status">連線中…</span>
-    <button id="openSettings" class="pill">⚙ 設定</button>
+  <div class="topbar-actions">
+    <span id="comfyStatus" class="pill status">جارٍ الاتصال…</span>
+    <button id="btnInterrupt" type="button" class="pill danger">إيقاف</button>
+    <button id="btnFreeVram" type="button" class="pill">إفراغ الذاكرة</button>
+    <button id="openModels" type="button" class="pill mint">النماذج</button>
+    <button id="openSettings" type="button" class="pill">الإعدادات</button>
+    <button id="btnLogout" type="button" class="pill" hidden>خروج</button>
   </div>
 </header>
 
 <main class="layout">
-  <!-- 素材庫 -->
+  <!-- المكتبة -->
   <section class="panel library">
     <div class="panel-head">
-      <h2><span class="dot pink"></span>素材庫</h2>
+      <h2><span class="dot pink" aria-hidden="true"></span>المكتبة</h2>
       <div class="head-btns">
-        <button id="btnNewFolder" class="pill small mint" title="建立資料夾，把素材拖進去整理">📁 新資料夾</button>
-        <label class="btn pill small yellow">＋ 上傳<input id="fileInput" type="file" multiple accept="image/*,video/*,audio/*" hidden></label>
+        <button id="btnNewFolder" type="button" class="pill small mint" title="أنشئ مجلدًا واسحب العناصر إليه">مجلد جديد</button>
+        <label class="btn pill small yellow">رفع<input id="fileInput" type="file" multiple accept="image/*,video/*,audio/*" hidden></label>
+        <a id="btnExportZip" class="btn pill small" href="api/export/zip" download="toybox_results.zip">تصدير ZIP</a>
       </div>
     </div>
     <div id="crumbs" class="crumbs"></div>
     <div class="tabs" id="libTabs">
-      <button data-kind="all" class="active">全部</button>
-      <button data-kind="image">圖片</button>
-      <button data-kind="video">影片</button>
-      <button data-kind="audio">音訊</button>
+      <button type="button" data-kind="all" class="active">الكل</button>
+      <button type="button" data-kind="image">صور</button>
+      <button type="button" data-kind="video">فيديو</button>
+      <button type="button" data-kind="audio">صوت</button>
     </div>
-    <div id="dropZone" class="dropzone">把圖片、影片、音訊拖進來 🧸</div>
+    <div id="dropZone" class="dropzone">اسحب الصور أو الفيديو أو الصوت وأفلته هنا</div>
     <div id="libGrid" class="lib-grid"></div>
   </section>
 
-  <!-- 創作區 -->
+  <!-- مساحة العمل -->
   <section class="panel compose">
+    <div class="panel-head">
+      <h2><span class="dot yellow" aria-hidden="true"></span>مساحة العمل</h2>
+    </div>
     <div class="toptabs" id="topTabs">
-      <button data-top="image" class="top">🖼 圖片</button>
-      <button data-top="video" class="top active">🎬 影片</button>
-      <button data-top="agent" class="top" title="參考圖＋一句話，自動規劃成一支 60 秒內的短片">🤖 短片 Agent</button>
-      <button data-top="projects" class="top proj-tab" hidden title="劇集專案：影片劇・廣播劇・AVG">📁 專案</button>
+      <button type="button" data-top="image" class="top active">صور</button>
+      <button type="button" data-top="video" class="top">فيديو</button>
+      <button type="button" data-top="enhance" class="top">تحسين صورة</button>
+      <button type="button" data-top="agent" class="top" title="حوّل صورك وفكرتك إلى فيلم قصير مترابط">وكيل الفيلم القصير</button>
     </div>
 
-    <div class="modes" id="modeTabs">
-      <button data-mode="ref" class="mode pink active"><b>🧸 參考生成</b><small>圖片・影片・聲音當參考</small></button>
-      <button data-mode="frames" class="mode blue"><b>🎞 頭尾格</b><small>指定第一格、最後一格</small></button>
-      <button data-mode="text" class="mode yellow"><b>✏️ 純文字</b><small>只靠一段描述</small></button>
+    <!-- اختيار محرك الصور -->
+    <div id="imgEngineRow" class="engine-bar">
+      <span class="opt-label">محرك الصور:</span>
+      <div class="seg" id="imgEngineSeg">
+        <button type="button" data-v="flux" class="active">FLUX.2 Klein 9B</button>
+        <button type="button" data-v="ph3">P-H3-Image</button>
+      </div>
+      <span id="engineStatusHint" class="hint"></span>
     </div>
 
+    <!-- أوضاع FLUX.2 Klein 9B (آمنة) -->
+    <div class="modes" id="fluxSubModes">
+      <button type="button" data-flux="new" class="mode pink active"><b>صورة جديدة</b><small>وضعية ولبس ومكان بوصف ذكي</small></button>
+      <button type="button" data-flux="edit" class="mode blue"><b>تغيير الملابس</b><small>تبديل الزي مع ثبات الوجه والمشهد</small></button>
+      <button type="button" data-flux="custom" class="mode yellow"><b>وصف حر</b><small>تحكم كامل بالوصف والمؤثرات</small></button>
+    </div>
+
+    <!-- أوضاع فيديو H3 -->
+    <div class="modes" id="modeTabs" hidden>
+      <button type="button" data-mode="ref" class="mode pink active"><b>توليد بالمرجع</b><small>صور وفيديو وصوت مرجعية</small></button>
+      <button type="button" data-mode="frames" class="mode blue"><b>الإطار الأول والأخير</b><small>تحديد البداية أو النهاية</small></button>
+      <button type="button" data-mode="text" class="mode yellow"><b>نص فقط</b><small>توليد المقطع من الوصف وحده</small></button>
+    </div>
+
+    <!-- صينية المراجع -->
     <div id="refArea">
-      <div class="area-head"><span>參考素材</span><span class="hint" id="refHint">在素材庫按「＋參考」加入，再用 <b>@</b> 標記；影片可以切成「延伸」</span></div>
+      <div class="area-head">
+        <span>العناصر المرجعية</span>
+        <span class="hint" id="refHint">أضف العناصر من المكتبة واستخدم <b>@</b> للإشارة إليها</span>
+      </div>
       <div id="tray" class="tray"></div>
     </div>
 
+    <!-- خانتا البداية والنهاية للفيديو -->
     <div id="framesArea" hidden>
-      <div class="area-head"><span>頭尾格</span><span class="hint">只放首格＝往後發展；只放尾格＝倒推到這一格；兩張都放＝從頭走到尾</span></div>
+      <div class="area-head">
+        <span>الإطاران</span>
+        <span class="hint">إطار البداية وحده للامتداد، أو النهاية للوصول إليها، أو كلاهما</span>
+      </div>
       <div class="frame-slots">
-        <div class="slot" data-slot="first"><div class="slot-label">🎬 首格</div><div class="slot-body"></div></div>
-        <div class="slot-arrow">➜</div>
-        <div class="slot" data-slot="last"><div class="slot-label">🏁 尾格</div><div class="slot-body"></div></div>
+        <div class="slot" data-slot="first"><div class="slot-label">إطار البداية</div><div class="slot-body"></div></div>
+        <div class="slot-arrow" aria-hidden="true">➜</div>
+        <div class="slot" data-slot="last"><div class="slot-label">إطار النهاية</div><div class="slot-body"></div></div>
       </div>
     </div>
 
-    <div class="editor-wrap">
+    <!-- حقول FLUX.2 Klein 9B -->
+    <div id="fluxFields" class="flux-fields">
+      <div id="fluxNewBox" class="grid3">
+        <label class="field">الوضعية
+          <input id="fluxPose" type="text" list="fluxPoseList" placeholder="اختر أو اكتب الوضعية">
+          <datalist id="fluxPoseList"></datalist>
+        </label>
+        <label class="field">الملابس
+          <input id="fluxOutfitPreset" type="text" list="fluxOutfitList" placeholder="اختر أو اكتب الملابس">
+          <datalist id="fluxOutfitList"></datalist>
+        </label>
+        <label class="field">المكان
+          <input id="fluxPlace" type="text" list="fluxPlaceList" placeholder="اختر أو اكتب المكان">
+          <datalist id="fluxPlaceList"></datalist>
+        </label>
+      </div>
+      <div id="fluxEditBox" hidden>
+        <label class="field">الملابس الجديدة
+          <textarea id="fluxEditOutfit" rows="2" placeholder="صف الملابس الجديدة وتفاصيلها…"></textarea>
+        </label>
+      </div>
+      <label class="field" id="fluxDescWrap">
+        <span id="fluxDescLabel">وصف إضافي</span>
+        <textarea id="fluxDesc" rows="3" placeholder="أضف تفاصيل الإضاءة أو التعبير…"></textarea>
+      </label>
+      <div class="checks-row">
+        <label class="switch" id="fluxPreserveWrap" hidden><input id="fluxPreservePose" type="checkbox"><span></span> الحفاظ على وضعية المرجع</label>
+        <label class="switch" id="fluxFaceLockWrap"><input id="fluxFaceLock" type="checkbox" checked><span></span> تثبيت الوجه الأصلي</label>
+      </div>
+
+      <div class="options">
+        <div class="opt">
+          <label>المقاس</label>
+          <div class="seg" id="fluxSizeSeg"></div>
+        </div>
+        <div class="opt">
+          <label>الجودة</label>
+          <div class="seg" id="fluxQualitySeg"></div>
+        </div>
+        <div class="opt">
+          <label for="fluxUpscale">رفع الدقة</label>
+          <select id="fluxUpscale"></select>
+        </div>
+        <div class="opt">
+          <label for="fluxSeed">البذرة (اتركها فارغة أو <bdi>-1</bdi> للعشوائي)</label>
+          <div class="inline-row">
+            <input id="fluxSeed" type="number" dir="ltr" placeholder="-1">
+            <button id="btnLockLastSeed" type="button" class="pill small">آخر بذرة</button>
+          </div>
+        </div>
+      </div>
+
+      <details class="adv-box">
+        <summary>إعدادات الجودة والتشريح المتقدمة</summary>
+        <div class="adv-body">
+          <div class="grid3">
+            <label class="field">الخطوات (صفر للتلقائي)<input id="fluxSteps" type="number" dir="ltr" min="0" max="50" value="0"></label>
+            <label class="field">قوة الالتزام CFG (صفر للتلقائي)<input id="fluxCfg" type="number" dir="ltr" min="0" max="12" step="0.5" value="0"></label>
+            <label class="field">درجة التوجيه<input id="fluxGuidance" type="number" dir="ltr" min="0.5" max="5" step="0.1" value="1.0"></label>
+          </div>
+          <div class="grid3">
+            <label class="field">عدد الصور<input id="fluxBatch" type="number" dir="ltr" min="1" max="4" value="1"></label>
+            <label class="field">المُعيّن
+              <select id="fluxSampler"><option value="euler">euler</option><option value="euler_ancestral">euler_ancestral</option><option value="dpmpp_2m">dpmpp_2m</option></select>
+            </label>
+            <label class="field">المجدول
+              <select id="fluxScheduler"><option value="تلقائي">تلقائي</option><option value="simple">simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option><option value="normal">normal</option></select>
+            </label>
+          </div>
+          <div class="grid3">
+            <label class="field">واقعية التفاصيل (<bdi id="fluxRealVal">0.5</bdi>)
+              <input id="fluxRealLora" type="range" min="0" max="1" step="0.1" value="0.5">
+            </label>
+            <label class="field">مؤثر LoRA إضافي
+              <select id="fluxExtraLora"><option value="بدون">بدون</option></select>
+            </label>
+            <label class="field">قوة المؤثر الإضافي (<bdi id="fluxExtraVal">0.7</bdi>)
+              <input id="fluxExtraStr" type="range" min="0" max="1.5" step="0.1" value="0.7">
+            </label>
+          </div>
+          <label class="switch"><input id="fluxAutoEnhance" type="checkbox" checked><span></span> تعزيز الواقعية والتشريح تلقائيًا</label>
+          <label class="field">الوصف السلبي
+            <textarea id="fluxNeg" rows="2" dir="ltr" spellcheck="false"></textarea>
+          </label>
+          <p class="hint">تلقائيًا: 6 خطوات للسريع، و8 للمتوازن، و28 للجودة العالية.</p>
+        </div>
+      </details>
+    </div>
+
+    <!-- حقول تحسين الصور -->
+    <div id="enhanceFields" class="flux-fields" hidden>
+      <div class="options">
+        <div class="opt">
+          <label>مستوى التحسين</label>
+          <div class="seg" id="enhanceModeSeg"></div>
+        </div>
+        <div class="opt">
+          <label for="enhanceDenoise">قوة الصقل (<bdi id="enhanceDenoiseVal">0.22</bdi>)</label>
+          <input id="enhanceDenoise" type="range" min="0.10" max="0.45" step="0.03" value="0.22">
+        </div>
+      </div>
+      <div class="checks-row">
+        <label class="switch"><input id="enhanceRefine" type="checkbox"><span></span> إعادة صقل التفاصيل بالذكاء الاصطناعي</label>
+        <label class="switch"><input id="enhanceFaceLock" type="checkbox" checked><span></span> تثبيت الوجه الأصلي</label>
+      </div>
+      <p class="hint">أضف الصورة من المكتبة، ثم اختر مستوى التحسين واضغط «تحسين الصورة».</p>
+    </div>
+
+    <!-- محرر الوصف (P-H3-Image والفيديو والوكيل) -->
+    <div class="editor-wrap" id="editorWrap" hidden>
       <div id="editorBackdrop" class="editor-backdrop" aria-hidden="true"></div>
       <textarea id="prompt" class="editor" spellcheck="false"></textarea>
       <div id="mentionMenu" class="mention-menu" hidden></div>
     </div>
 
-    <div class="options">
-      <div class="opt">
-        <label>畫面比例</label>
+    <!-- خيارات P-H3 / الفيديو / الوكيل -->
+    <div class="options" id="h3Options" hidden>
+      <div class="opt" data-only="ph3 video agent">
+        <label>نسبة الأبعاد</label>
         <div class="seg" id="aspectSeg"></div>
       </div>
-      <div class="opt" data-only="image">
-        <label>圖片尺寸（長邊）</label>
+      <div class="opt" data-only="ph3">
+        <label>حجم الصورة (الضلع الأطول)</label>
         <div class="seg" id="imgSizeSeg"></div>
       </div>
       <div class="opt" data-only="agent">
-        <label>短片長度 <b id="agentSecondsVal">30</b> 秒</label>
+        <label for="agentSeconds">مدة الفيلم <b id="agentSecondsVal">30</b> ثانية</label>
         <input id="agentSeconds" type="range" min="10" max="60" step="5" value="30">
       </div>
       <div class="opt" data-only="agent">
-        <label>規劃模型</label>
-        <select id="agentPlanner"><option value="openai">🧠 本地 MoE（OpenAI 相容端點）</option><option value="gemini">💎 Gemini</option></select>
+        <label for="agentPlanner">نموذج التخطيط</label>
+        <select id="agentPlanner">
+          <option value="gemini">Gemini</option>
+          <option value="openai">نقطة OpenAI متوافقة</option>
+        </select>
       </div>
       <div class="opt" data-only="video agent">
-        <label>解析度</label>
+        <label>الدقة</label>
         <div class="seg" id="resSeg">
-          <button data-v="480P">480P</button><button data-v="720P" class="active">720P</button><button data-v="1080P">1080P</button>
+          <button type="button" data-v="480P"><bdi>480P</bdi></button>
+          <button type="button" data-v="720P" class="active"><bdi>720P</bdi></button>
+          <button type="button" data-v="1080P"><bdi>1080P</bdi></button>
         </div>
       </div>
       <div class="opt" data-only="video">
-        <label>秒數 <b id="secondsVal">10</b> 秒 <span id="extendNote" class="hint" hidden>（前 0.9 秒是接縫，會被剪掉）</span></label>
+        <label for="seconds">المدة <b id="secondsVal">10</b> ثوانٍ <span id="extendNote" class="hint" hidden>（يُقص أول 0.9 ثانية للدمج）</span></label>
         <input id="seconds" type="range" min="3" max="15" step="1" value="10">
       </div>
       <div class="opt" data-only="video agent">
-        <label>動作強度 <span class="tip" title="關：只套用文戲 LoRA；開啟：套用全部 LoRA，動作 LoRA 強度依等級縮放">?</span></label>
+        <label>كثافة الحركة</label>
         <div class="seg" id="intensitySeg">
-          <button data-v="off" class="active">關（文戲）</button><button data-v="low">低</button><button data-v="mid">中</button><button data-v="high">高</button>
+          <button type="button" data-v="off" class="active">دراما</button>
+          <button type="button" data-v="low">منخفضة</button>
+          <button type="button" data-v="mid">متوسطة</button>
+          <button type="button" data-v="high">عالية</button>
         </div>
       </div>
       <div class="opt" data-only="video">
-        <label>導演 Skill</label>
-        <select id="skill"><option value="">不使用</option></select>
+        <label for="skill">أسلوب الإخراج</label>
+        <select id="skill"><option value="">دون أسلوب</option></select>
       </div>
       <div class="opt" data-only="video">
-        <label>速度</label>
-        <label class="switch"><input id="fastMode" type="checkbox" checked><span></span> ⚡ 快速模式 <small class="hint" id="fastHint">8 步</small></label>
+        <label>السرعة</label>
+        <label class="switch"><input id="fastMode" type="checkbox" checked><span></span> الوضع السريع <small class="hint" id="fastHint">8 خطوات</small></label>
       </div>
-      <div class="opt" data-only="video image">
-        <label>Seed（空白＝隨機）</label>
-        <input id="seed" type="number" placeholder="隨機">
+      <div class="opt" data-only="video ph3">
+        <label for="seed">البذرة (فارغة للعشوائي)</label>
+        <input id="seed" type="number" dir="ltr" placeholder="عشوائي">
       </div>
     </div>
 
-    <div id="projPane" hidden>
-      <div class="proj-grid" id="projGrid"></div>
-    </div>
-    <div class="rewrite-row" id="projRow" hidden>
-      <span class="hint">上面寫一句想法（或貼大綱）就能開新作品；點方塊繼續做已有的作品</span>
-      <div class="actions"><button id="btnNewProject" class="pill big pink">🎬 開一部新作品</button></div>
-    </div>
+    <!-- صف وكيل الفيلم القصير -->
     <div class="rewrite-row" id="agentRow" hidden>
-      <span class="hint">一次規劃整支短片 → 逐段生成並自動接起來；做好之後可以在下面用一句話修改</span>
-      <div class="actions"><button id="btnAgent" class="pill big blue">🤖 開始做短片</button></div>
+      <span class="hint">تخطيط فيلم كامل، ثم توليد كل مقطع ودمجه تلقائيًا؛ ويمكنك تعديل أي مقطع لاحقًا بجملة واحدة.</span>
+      <div class="actions"><button id="btnAgent" type="button" class="pill big blue">بدء الفيلم القصير</button></div>
     </div>
     <div id="agentPanel" class="agent-panel" hidden></div>
 
-    <div class="rewrite-row" id="rewriteRow">
-      <label class="switch"><input id="useRewrite" type="checkbox" checked><span></span> ✨ 提示詞改寫</label>
+    <!-- صف التوليد وإعادة الصياغة -->
+    <div class="rewrite-row" id="actionRow">
+      <label class="switch" id="rewriteToggleWrap"><input id="useRewrite" type="checkbox" checked><span></span> تحسين الوصف تلقائيًا</label>
       <div class="actions">
-        <button id="btnRewrite" class="pill">改寫預覽</button>
-        <button id="btnGenerate" class="pill big blue">🎬 生成影片</button>
+        <button id="btnRewrite" type="button" class="pill" hidden>معاينة التحسين</button>
+        <button id="btnGenerate" type="button" class="pill big blue">توليد الصورة</button>
       </div>
     </div>
     <div id="rewriteProgress" class="mini-progress" hidden><div class="bar"><i></i></div><span></span></div>
 
     <details id="rewriteBox" class="rewrite-box" hidden>
       <summary>
-        <span>✨ 改寫後的提示詞 <small id="rewriteMeta"></small></span>
-        <span id="rewriteStale" class="badge warn" hidden>內容改過了，生成時會重新改寫</span>
-        <span class="open-hint">點開查看・修改</span>
+        <span>الوصف المحسّن <small id="rewriteMeta"></small></span>
+        <span id="rewriteStale" class="badge warn" hidden>تغيّر المحتوى؛ سيُعاد التحسين عند التوليد</span>
+        <span class="open-hint">افتح للمعاينة والتعديل</span>
       </summary>
-      <textarea id="rewriteText" spellcheck="false"></textarea>
+      <textarea id="rewriteText" dir="ltr" spellcheck="false"></textarea>
     </details>
   </section>
 
-  <!-- 結果 -->
+  <!-- النتائج -->
   <section class="panel results">
-    <div class="panel-head"><h2><span class="dot blue"></span>生成結果</h2></div>
+    <div class="panel-head"><h2><span class="dot blue" aria-hidden="true"></span>النتائج</h2></div>
     <div id="jobList" class="job-list"></div>
   </section>
 </main>
 
-<!-- 設定 -->
-<dialog id="settings">
+<!-- نافذة الإعدادات -->
+<dialog id="settings" closedby="any" aria-labelledby="settingsTitle">
   <form method="dialog" class="settings-form">
-    <div class="settings-head"><h2>⚙ 設定</h2><button value="cancel" class="pill small" title="關閉">✕</button></div>
+    <div class="settings-head">
+      <h1 id="settingsTitle">الإعدادات</h1>
+      <button type="submit" value="cancel" class="pill small" aria-label="إغلاق">✕</button>
+    </div>
     <div class="settings-body">
       <fieldset>
-        <legend>✨ 提示詞改寫</legend>
+        <legend>تحسين الوصف</legend>
         <div class="providers" id="cfgProvider">
-          <label class="prov"><input type="radio" name="provider" value="local"><span><b>🧸 本地小模型</b><small>H3 官方 9B 改寫模型，在 ComfyUI 裡跑，不用金鑰</small></span></label>
-          <label class="prov"><input type="radio" name="provider" value="gemini"><span><b>💎 Gemini</b><small>Google Gemini API，需要金鑰</small></span></label>
-          <label class="prov"><input type="radio" name="provider" value="openai"><span><b>🔌 OpenAI 相容端點</b><small>OpenAI、OpenRouter、LM Studio、vLLM…</small></span></label>
+          <label class="prov"><input type="radio" name="provider" value="local"><span><b>النموذج المحلي</b><small>نموذج 9B داخل ComfyUI دون مفتاح</small></span></label>
+          <label class="prov"><input type="radio" name="provider" value="gemini"><span><b>Gemini</b><small>واجهة Google Gemini بمفتاح API</small></span></label>
+          <label class="prov"><input type="radio" name="provider" value="openai"><span><b>نقطة OpenAI متوافقة</b><small>OpenAI أو OpenRouter أو LM Studio أو vLLM</small></span></label>
         </div>
 
         <div class="prov-panel" data-panel="local">
-          <label>模型 <select id="cfgModel"></select></label>
+          <label>النموذج <select id="cfgModel" dir="ltr"></select></label>
           <div class="grid2">
-            <label>MTP 推測解碼
-              <select id="cfgMtp"><option>auto</option><option>off</option><option>2</option><option>3</option><option>4</option></select>
+            <label>فك التشفير التخميني MTP
+              <select id="cfgMtp" dir="ltr"><option>auto</option><option>off</option><option>2</option><option>3</option><option>4</option></select>
             </label>
-            <label>最大長度 <input id="cfgMaxLen" type="number" min="512" step="512"></label>
+            <label>الطول الأقصى <input id="cfgMaxLen" type="number" dir="ltr" min="512" step="512"></label>
           </div>
-          <label class="switch"><input id="cfgThinking" type="checkbox"><span></span> 思考模式（較慢、較周全）</label>
+          <label class="switch"><input id="cfgThinking" type="checkbox"><span></span> وضع التفكير (أبطأ وأدق)</label>
         </div>
 
         <div class="prov-panel" data-panel="gemini">
-          <label>API 金鑰 <span class="key-row"><input id="cfgGemKey" type="password" autocomplete="off"><button type="button" class="pill small" data-clear-key="gemini">清除</button></span></label>
-          <label>模型（可從清單選，也可以自己輸入）<input id="cfgGemModel" type="text" list="gemModels"></label>
+          <label>مفتاح API
+            <span class="key-row"><input id="cfgGemKey" type="password" dir="ltr" autocomplete="off"><button type="button" class="pill small" data-clear-key="gemini">مسح</button></span>
+          </label>
+          <label>النموذج (اختر من القائمة أو اكتب الاسم)
+            <input id="cfgGemModel" type="text" dir="ltr" list="gemModels">
+          </label>
           <datalist id="gemModels"></datalist>
-          <div class="verify"><button type="button" class="pill small blue" data-verify="gemini">🔍 驗證</button><span class="vres" id="gemResult"></span></div>
+          <div class="verify"><button type="button" class="pill small blue" data-verify="gemini">تحقق</button><span class="vres" id="gemResult" role="status"></span></div>
         </div>
 
         <div class="prov-panel" data-panel="openai">
-          <label>端點網址 <input id="cfgOaUrl" type="text" placeholder="例：https://api.openai.com/v1　或　http://127.0.0.1:1234/v1"></label>
-          <label>API 金鑰（本機伺服器可留空）<span class="key-row"><input id="cfgOaKey" type="password" autocomplete="off"><button type="button" class="pill small" data-clear-key="openai">清除</button></span></label>
-          <label>模型 <input id="cfgOaModel" type="text" list="oaModels" placeholder="例：gpt-5-mini"></label>
+          <label>رابط النقطة الطرفية
+            <input id="cfgOaUrl" type="text" dir="ltr" placeholder="https://api.openai.com/v1">
+          </label>
+          <label>مفتاح API (اختياري للخوادم المحلية)
+            <span class="key-row"><input id="cfgOaKey" type="password" dir="ltr" autocomplete="off"><button type="button" class="pill small" data-clear-key="openai">مسح</button></span>
+          </label>
+          <label>النموذج
+            <input id="cfgOaModel" type="text" dir="ltr" list="oaModels" placeholder="gpt-5-mini">
+          </label>
           <datalist id="oaModels"></datalist>
-          <div class="verify"><button type="button" class="pill small blue" data-verify="openai">🔍 驗證</button><span class="vres" id="oaResult"></span></div>
+          <div class="verify"><button type="button" class="pill small blue" data-verify="openai">تحقق</button><span class="vres" id="oaResult" role="status"></span></div>
         </div>
 
         <div class="grid3">
-          <label>溫度 <input id="cfgTemp" type="number" min="0.05" max="2" step="0.05"></label>
-          <label>top_p <input id="cfgTopP" type="number" min="0.05" max="1" step="0.05"></label>
-          <label>參考圖邊長 <input id="cfgSide" type="number" min="256" max="2048" step="64"></label>
+          <label>الحرارة <input id="cfgTemp" type="number" dir="ltr" min="0.05" max="2" step="0.05"></label>
+          <label>top_p <input id="cfgTopP" type="number" dir="ltr" min="0.05" max="1" step="0.05"></label>
+          <label>طول ضلع المرجع <input id="cfgSide" type="number" dir="ltr" min="256" max="2048" step="64"></label>
         </div>
       </fieldset>
       <fieldset>
-        <legend>🎛 LoRA 分組（關閉動作強度時只套用「文戲」）</legend>
+        <legend>مجموعات LoRA للفيديو</legend>
         <div id="cfgLoras"></div>
       </fieldset>
       <fieldset>
-        <legend>🔗 連線</legend>
-        <label>ComfyUI 網址 <input id="cfgUrl" type="text"></label>
+        <legend>اتصال المحرك</legend>
+        <label>عنوان ComfyUI المحلي <input id="cfgUrl" type="text" dir="ltr"></label>
       </fieldset>
     </div>
     <div class="dialog-actions">
-      <button value="cancel" class="pill">取消</button>
-      <button id="saveSettings" value="save" class="pill blue">儲存</button>
+      <button type="submit" value="cancel" class="pill">إلغاء</button>
+      <button id="saveSettings" type="submit" value="save" class="pill blue">حفظ</button>
     </div>
   </form>
 </dialog>
 
-<div id="toast" class="toast" hidden></div>
+<!-- نافذة إدارة النماذج -->
+<dialog id="modelsDialog" closedby="any" aria-labelledby="modelsTitle">
+  <form method="dialog" class="settings-form">
+    <div class="settings-head">
+      <h1 id="modelsTitle">إدارة النماذج</h1>
+      <button type="submit" value="cancel" class="pill small" aria-label="إغلاق">✕</button>
+    </div>
+    <div class="settings-body">
+      <fieldset>
+        <legend>تنزيل نموذج آمن</legend>
+        <div class="grid2">
+          <label>نوع النموذج <select id="dlType"></select></label>
+          <label>اسم الملف (اختياري) <input id="dlName" type="text" dir="ltr" placeholder="my_lora.safetensors"></label>
+        </div>
+        <label>رابط <bdi>HTTPS</bdi> مباشر أو صيغة <bdi>owner/repo :: file.safetensors</bdi>
+          <input id="dlUrl" type="text" dir="ltr" placeholder="https://huggingface.co/.../model.safetensors">
+        </label>
+        <label>مفتاح Civitai (اختياري، يُرسل في ترويسة التفويض ولا يظهر في الرابط)
+          <input id="dlKey" type="password" dir="ltr" autocomplete="off">
+        </label>
+        <div class="verify">
+          <button id="dlStartBtn" type="button" class="pill small blue">تنزيل النموذج</button>
+          <button id="dlRefreshBtn" type="button" class="pill small">تحديث القائمة</button>
+        </div>
+        <div id="dlStatus" class="status-banner" role="status" aria-live="polite">جاهز لتنزيل النماذج.</div>
+      </fieldset>
+      <fieldset>
+        <legend>النماذج المثبّتة</legend>
+        <div id="installedModels"></div>
+      </fieldset>
+    </div>
+    <div class="dialog-actions">
+      <button type="submit" value="cancel" class="pill">إغلاق</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <script src="static/app.js"></script>
 </body>
 </html>
