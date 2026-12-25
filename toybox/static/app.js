@@ -42,6 +42,7 @@ const state = {
   library: [], folders: [], folder: null, tray: [], libKind: "all",
   top: "image", videoMode: "ref", mode: "image",
   imgEngine: "flux", fluxSub: "new", fluxSize: "نفس أبعاد الصورة", fluxQuality: "سريع",
+  fluxSubSettings: {},
   enhanceMode: "تحسين ذكي مضاعف",
   first: null, last: null,
   aspect: "auto", resolution: "720P", intensity: "off", imageSize: "1.3K",
@@ -823,13 +824,16 @@ function schedulePoll(active) {
 function reuseJob(job) {
   if (job.mode === "image") {
     if (job.engine === "flux") {
+      saveFluxSubSettings(state.fluxSub);
       state.imgEngine = "flux";
       state.fluxSub = "custom";
       state.top = "image";
+      restoreFluxSubSettings("custom");
       $("#fluxDesc").value = job.prompt || "";
       $("#fluxSeed").value = job.seed > 0 ? job.seed : -1;
       $("#fluxPreservePose").checked = (job.submode === "edit" || job.submode === "nude");
       $("#fluxFaceLock").checked = Boolean(job.face_lock);
+      saveFluxSubSettings("custom");
       state.tray = (job.tray || []).filter(t => assetById(t.id));
       refreshWorkspace();
       toast("حُمّلت إعدادات الصورة");
@@ -997,6 +1001,84 @@ function applyFluxPreset(mode) {
   $("#fluxScheduler").value = p.scheduler;
 }
 
+function defaultFluxSubSettings(sub) {
+  const isEditLike = (sub === "edit" || sub === "nude");
+  const p = FLUX_PRESETS["سريع"];
+  return {
+    desc: "",
+    preserve_pose: isEditLike,
+    face_lock: isEditLike,
+    fluxSize: "نفس أبعاد الصورة",
+    fluxQuality: "سريع",
+    upscale: "بدون",
+    seed: "",
+    steps: p.steps,
+    cfg: p.cfg,
+    guidance: p.guidance,
+    batch: 1,
+    sampler: p.sampler,
+    scheduler: p.scheduler,
+    realistic_lora: 0,
+    extra_lora: "بدون",
+    extra_lora_str: 0,
+    auto_enhance: true,
+    neg_prompt: state.config?.flux?.default_negative || "",
+  };
+}
+
+function saveFluxSubSettings(sub) {
+  if (!sub) return;
+  state.fluxSubSettings[sub] = {
+    desc: $("#fluxDesc").value,
+    preserve_pose: $("#fluxPreservePose").checked,
+    face_lock: $("#fluxFaceLock").checked,
+    fluxSize: state.fluxSize,
+    fluxQuality: state.fluxQuality,
+    upscale: $("#fluxUpscale").value,
+    seed: $("#fluxSeed").value,
+    steps: +$("#fluxSteps").value || FLUX_PRESETS["سريع"].steps,
+    cfg: +$("#fluxCfg").value || FLUX_PRESETS["سريع"].cfg,
+    guidance: +$("#fluxGuidance").value || 1.0,
+    batch: +$("#fluxBatch").value || 1,
+    sampler: $("#fluxSampler").value,
+    scheduler: $("#fluxScheduler").value,
+    realistic_lora: +$("#fluxRealLora").value,
+    extra_lora: $("#fluxExtraLora").value || "بدون",
+    extra_lora_str: +$("#fluxExtraStr").value,
+    auto_enhance: $("#fluxAutoEnhance").checked,
+    neg_prompt: $("#fluxNeg").value,
+  };
+}
+
+function restoreFluxSubSettings(sub) {
+  const s = state.fluxSubSettings[sub] || defaultFluxSubSettings(sub);
+  $("#fluxDesc").value = s.desc ?? "";
+  $("#fluxPreservePose").checked = Boolean(s.preserve_pose);
+  $("#fluxFaceLock").checked = Boolean(s.face_lock);
+  state.fluxSize = s.fluxSize || "نفس أبعاد الصورة";
+  state.fluxQuality = s.fluxQuality || "سريع";
+  $("#fluxUpscale").value = s.upscale || "بدون";
+  $("#fluxSeed").value = s.seed ?? "";
+  $("#fluxSteps").value = s.steps ?? FLUX_PRESETS["سريع"].steps;
+  $("#fluxCfg").value = s.cfg ?? FLUX_PRESETS["سريع"].cfg;
+  $("#fluxGuidance").value = s.guidance ?? 1.0;
+  $("#fluxBatch").value = s.batch ?? 1;
+  $("#fluxSampler").value = s.sampler || "euler";
+  $("#fluxScheduler").value = s.scheduler || "simple";
+  const realVal = Number(s.realistic_lora ?? 0);
+  $("#fluxRealLora").value = realVal;
+  $("#fluxRealVal").textContent = realVal.toFixed(1);
+  const extraSelect = $("#fluxExtraLora");
+  const hasOption = [...extraSelect.options].some(o => o.value === s.extra_lora);
+  extraSelect.value = hasOption ? s.extra_lora : "بدون";
+  const extraStr = Number(s.extra_lora_str ?? 0);
+  $("#fluxExtraStr").value = extraStr;
+  $("#fluxExtraVal").textContent = extraStr.toFixed(1);
+  $("#fluxAutoEnhance").checked = s.auto_enhance !== false;
+  $("#fluxNeg").value = s.neg_prompt ?? (state.config?.flux?.default_negative || "");
+  syncSegs();
+}
+
 async function loadConfig() {
   state.config = await api("api/config");
   $("#btnLogout").hidden = !state.config.auth_enabled;
@@ -1007,6 +1089,7 @@ async function loadConfig() {
   $("#imgSizeSeg").innerHTML = (state.config.image_sizes || []).map(v => `<button type="button" data-v="${esc(v)}"><bdi>${esc(v)}</bdi></button>`).join("");
   populateFluxControls();
   applyFluxPreset(state.fluxQuality);
+  saveFluxSubSettings(state.fluxSub);
   const caps = state.config.capabilities || {};
   if (!caps.flux_klein && caps.ph3) state.imgEngine = "ph3";
   syncSegs();
@@ -1263,10 +1346,10 @@ function bind() {
   $("#modeTabs").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
   $("#fluxSubModes").addEventListener("click", e => {
     const b = e.target.closest("[data-flux]");
-    if (b) {
+    if (b && b.dataset.flux !== state.fluxSub) {
+      saveFluxSubSettings(state.fluxSub);
       state.fluxSub = b.dataset.flux;
-      $("#fluxPreservePose").checked = (b.dataset.flux === "edit" || b.dataset.flux === "nude");
-      $("#fluxFaceLock").checked = (b.dataset.flux === "edit" || b.dataset.flux === "nude");
+      restoreFluxSubSettings(state.fluxSub);
       syncFluxSubMode();
     }
   });
