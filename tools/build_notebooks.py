@@ -19,7 +19,9 @@ REPO_SLUG = '2-sa/minimax-h3-colab'
 REPO_URL = f'https://github.com/{REPO_SLUG}.git'
 REPO_PAGE = f'https://github.com/{REPO_SLUG}'
 
-TELEMETRY_ENV_BLOCK = """# تعطيل التتبع والقياسات عن بُعد لجميع المكتبات
+TELEMETRY_ENV_BLOCK = """import os
+
+# تعطيل التتبع والقياسات عن بُعد لجميع المكتبات
 for _k, _v in {
     'HF_HUB_DISABLE_TELEMETRY': '1',
     'DO_NOT_TRACK': '1',
@@ -342,7 +344,7 @@ toybox_cells = [
 - **نفق Cloudflare المحمي برمز جلسة:** تولّد الخلية `③-ب` رمز وصول عشوائيًا يُلزم إدخاله قبل فتح الواجهة.
 
 اختر بيئة **L4 GPU** ثم شغّل الخلايا بالترتيب. المستودع الرسمي: <{REPO_PAGE}>"""),
-    code("#@title ① فحص البيئة وتثبيت ComfyUI والإضافات واستوديو Toybox العربي\n" + TELEMETRY_ENV_BLOCK + HF_TOKEN_HELPER + """
+    code("#@title ① فحص البيئة وتثبيت ComfyUI والإضافات واستوديو Toybox العربي\n#@markdown توكن Hugging Face للقراءة فقط (اختياري هنا إن كان محفوظًا في أسرار Colab باسم HF_TOKEN)\nHF_TOKEN = \"\"  #@param {type:\"string\"}\n" + TELEMETRY_ENV_BLOCK + HF_TOKEN_HELPER + """
 import shutil, subprocess, sys, torch
 from pathlib import Path
 
@@ -358,9 +360,13 @@ if cap < (8, 0):
 if int(drv.split('.')[0]) < 580:
     raise RuntimeError(f'إصدار التعريف {drv} قديم ولا يدعم CUDA 13 (يتطلب 580 فأحدث).')
 
-HF_TOKEN_LOCAL = _resolve_hf_token()
+HF_TOKEN_LOCAL = HF_TOKEN.strip()
+if HF_TOKEN_LOCAL:
+    print('قُرئ HF_TOKEN من الحقل أعلاه.')
+else:
+    HF_TOKEN_LOCAL = _resolve_hf_token()
 if not HF_TOKEN_LOCAL:
-    print('لم يُعثر على HF_TOKEN في أسرار Colab؛ يمكنك إدخاله مخفيًا في الخلية ② إن احتجت نماذج محمية.')
+    print('لم يُعثر على HF_TOKEN في الحقل أو في أسرار Colab؛ يمكنك إدخاله مخفيًا في الخلية ② إن احتجت نماذج محمية.')
 
 def clone(url, dest):
     p = Path(dest)
