@@ -344,7 +344,7 @@ function syncFluxSubMode() {
   $("#fluxNewBox").hidden = s !== "new";
   $("#fluxEditBox").hidden = s !== "edit";
   $("#fluxNudeBox").hidden = s !== "nude";
-  $("#fluxPreserveWrap").hidden = s !== "custom";
+  $("#fluxPreserveWrap").hidden = false;
   $("#fluxFaceLockWrap").hidden = s === "new";
   $("#fluxDescLabel").textContent = s === "custom" ? "الوصف الكامل" : "وصف إضافي";
   $("#fluxDesc").placeholder = s === "custom"
@@ -1261,7 +1261,11 @@ function bind() {
   $("#modeTabs").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setMode(b.dataset.mode); });
   $("#fluxSubModes").addEventListener("click", e => {
     const b = e.target.closest("[data-flux]");
-    if (b) { state.fluxSub = b.dataset.flux; syncFluxSubMode(); }
+    if (b) {
+      state.fluxSub = b.dataset.flux;
+      $("#fluxPreservePose").checked = (b.dataset.flux === "edit");
+      syncFluxSubMode();
+    }
   });
   $("#imgEngineSeg").addEventListener("click", e => {
     const b = e.target.closest("[data-v]");

@@ -2062,7 +2062,7 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
         extra = str(req.get("desc") or "").strip()
         prompt = f"Realistic natural phone photo of {_flux_subject_phrase(bool(ref_item))}. {pose}, wearing {outfit}, {place}. {extra}".strip()
         lora_probe = f"{outfit} {extra}"
-        preserve_pose = False
+        preserve_pose = bool(req.get("preserve_pose", False))
         face_lock = bool(req.get("face_lock", False) and ref_item)
     elif submode == "edit":
         if not ref_item:
@@ -2078,7 +2078,7 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
             f"Edit this photo of {_flux_subject_phrase(True)}: keep face, pose, lighting and background exactly. "
             f"Change only the outfit to {outfit}. Photorealistic, natural light. {extra}"
         ).strip()
-        preserve_pose = True
+        preserve_pose = bool(req.get("preserve_pose", True))
         face_lock = bool(req.get("face_lock", True))
     elif submode == "nude":
         if not ref_item:
