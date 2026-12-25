@@ -2109,7 +2109,7 @@ def build_flux_klein_graph(cfg, req, ref_item=None):
     is_hq = quality == "جودة عالية"
     is_balanced = quality == "متوازن"
 
-    realistic_lora = max(0.0, min(1.0, float(req.get("realistic_lora", 0.5) or 0.0)))
+    realistic_lora = max(0.0, min(1.0, float(req.get("realistic_lora", 0.0) or 0.0)))
     extra_lora = str(req.get("extra_lora") or "").strip()
     extra_lora_str = max(0.0, min(1.5, float(req.get("extra_lora_str", 0.0) or 0.0)))
     has_realistic = realistic_lora > 0 and (models_dir(cfg, "loras") / FLUX_REALISTIC_LORA).is_file()
