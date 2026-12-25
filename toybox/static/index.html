@@ -22,7 +22,7 @@
     <button id="btnFreeVram" type="button" class="pill">إفراغ الذاكرة</button>
     <button id="openModels" type="button" class="pill mint">النماذج</button>
     <button id="openSettings" type="button" class="pill">الإعدادات</button>
-    <button id="btnLogout" type="button" class="pill" hidden>خروج</button>
+    <button id="btnLogout" type="button" class="pill" hidden>تسجيل الخروج</button>
   </div>
 </header>
 
@@ -34,7 +34,7 @@
       <div class="head-btns">
         <button id="btnNewFolder" type="button" class="pill small mint" title="أنشئ مجلدًا واسحب العناصر إليه">مجلد جديد</button>
         <label class="btn pill small yellow">رفع<input id="fileInput" type="file" multiple accept="image/*,video/*,audio/*" hidden></label>
-        <a id="btnExportZip" class="btn pill small" href="api/export/zip" download="toybox_results.zip">تصدير ZIP</a>
+        <a id="btnExportZip" class="btn pill small" href="api/export/zip" download="toybox_results.zip">تصدير <bdi>ZIP</bdi></a>
       </div>
     </div>
     <div id="crumbs" class="crumbs"></div>
@@ -124,7 +124,7 @@
         </label>
       </div>
       <div id="fluxNudeBox" hidden>
-        <p class="hint">اختر صورة من المكتبة وأضفها للمراجع: تطلع نفسها بنفس الوضعية والمكان والإضاءة والأبعاد، بس بدون ملابس. تُفعَّل LoRA تلقائيًا بقوة 0.8.</p>
+        <p class="hint">اختر صورة من المكتبة وأضفها إلى المراجع للحفاظ على الوضعية والمكان والإضاءة والأبعاد؛ تُفعَّل <bdi>LoRA</bdi> تلقائيًا بقوة <bdi>0.8</bdi>.</p>
       </div>
       <div id="fluxEditBox" hidden>
         <label class="field">الملابس الجديدة
@@ -167,23 +167,23 @@
         <div class="adv-body">
           <div class="grid3">
             <label class="field">الخطوات<input id="fluxSteps" type="number" dir="ltr" min="1" max="50" value="6"></label>
-            <label class="field">قوة الالتزام CFG<input id="fluxCfg" type="number" dir="ltr" min="0" max="12" step="0.5" value="1.0"></label>
+            <label class="field">قوة الالتزام (<bdi>CFG</bdi>)<input id="fluxCfg" type="number" dir="ltr" min="0" max="12" step="0.5" value="1.0"></label>
             <label class="field">درجة التوجيه<input id="fluxGuidance" type="number" dir="ltr" min="0.5" max="5" step="0.1" value="1.0"></label>
           </div>
           <div class="grid3">
             <label class="field">عدد الصور<input id="fluxBatch" type="number" dir="ltr" min="1" max="4" value="1"></label>
             <label class="field">المُعيّن
-              <select id="fluxSampler"><option value="euler">euler</option><option value="euler_ancestral">euler_ancestral</option><option value="dpmpp_2m">dpmpp_2m</option></select>
+              <select id="fluxSampler" dir="ltr"><option value="euler">euler</option><option value="euler_ancestral">euler_ancestral</option><option value="dpmpp_2m">dpmpp_2m</option></select>
             </label>
             <label class="field">المجدول
-              <select id="fluxScheduler"><option value="تلقائي">تلقائي</option><option value="simple" selected>simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option><option value="normal">normal</option></select>
+              <select id="fluxScheduler" dir="ltr"><option value="تلقائي">تلقائي</option><option value="simple" selected>simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option><option value="normal">normal</option></select>
             </label>
           </div>
           <div class="grid3">
             <label class="field"><span>واقعية التفاصيل (<bdi id="fluxRealVal">0.0</bdi>)</span>
               <input id="fluxRealLora" type="range" min="0" max="1" step="0.1" value="0.0">
             </label>
-            <label class="field">مؤثر LoRA إضافي
+            <label class="field">مؤثر <bdi>LoRA</bdi> إضافي
               <select id="fluxExtraLora"><option value="بدون">بدون</option></select>
             </label>
             <label class="field"><span>قوة المؤثر الإضافي (<bdi id="fluxExtraVal">0.0</bdi>)</span>
@@ -194,7 +194,7 @@
           <label class="field">الوصف السلبي
             <textarea id="fluxNeg" rows="2" dir="ltr" spellcheck="false"></textarea>
           </label>
-          <p class="hint">تلقائيًا: 6 خطوات للسريع، و8 للمتوازن، و28 للجودة العالية.</p>
+          <p class="hint">تلقائيًا: 6 خطوات للسريع، و8 للمتوازن، و28 خطوةً للجودة العالية.</p>
         </div>
       </details>
     </div>
@@ -236,7 +236,7 @@
         <div class="seg" id="imgSizeSeg"></div>
       </div>
       <div class="opt" data-only="agent">
-        <label for="agentSeconds">مدة الفيلم <b id="agentSecondsVal">30</b> ثانية</label>
+        <label for="agentSeconds">مدة الفيلم <b id="agentSecondsVal">30 ثانيةً</b></label>
         <input id="agentSeconds" type="range" min="10" max="60" step="5" value="30">
       </div>
       <div class="opt" data-only="agent">
@@ -255,7 +255,7 @@
         </div>
       </div>
       <div class="opt" data-only="video">
-        <label for="seconds">المدة <b id="secondsVal">10</b> ثوانٍ <span id="extendNote" class="hint" hidden>（يُقص أول 0.9 ثانية للدمج）</span></label>
+        <label for="seconds">المدة <b id="secondsVal">10 ثوانٍ</b> <span id="extendNote" class="hint" hidden>(يُقصّ أول <bdi>0.9</bdi> ثانية للدمج)</span></label>
         <input id="seconds" type="range" min="3" max="15" step="1" value="10">
       </div>
       <div class="opt" data-only="video agent">
@@ -283,7 +283,7 @@
 
     <!-- صف وكيل الفيلم القصير -->
     <div class="rewrite-row" id="agentRow" hidden>
-      <span class="hint">تخطيط فيلم كامل، ثم توليد كل مقطع ودمجه تلقائيًا؛ ويمكنك تعديل أي مقطع لاحقًا بجملة واحدة.</span>
+      <span class="hint">يُخطَّط الفيلم كاملًا وتُولَّد مقاطعه وتُدمج تلقائيًا؛ ويمكن تعديل كل مقطع لاحقًا بجملة واحدة.</span>
       <div class="actions"><button id="btnAgent" type="button" class="pill big blue">بدء الفيلم القصير</button></div>
     </div>
     <div id="agentPanel" class="agent-panel" hidden></div>
@@ -334,8 +334,8 @@
         <div class="prov-panel" data-panel="local">
           <label>النموذج <select id="cfgModel" dir="ltr"></select></label>
           <div class="grid2">
-            <label>فك التشفير التخميني MTP
-              <select id="cfgMtp" dir="ltr"><option>auto</option><option>off</option><option>2</option><option>3</option><option>4</option></select>
+            <label>فك التشفير التخميني (<bdi>MTP</bdi>)
+              <select id="cfgMtp" dir="ltr"><option value="auto">تلقائي (auto)</option><option value="off">معطّل (off)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
             </label>
             <label>الطول الأقصى <input id="cfgMaxLen" type="number" dir="ltr" min="512" step="512"></label>
           </div>
@@ -343,43 +343,43 @@
         </div>
 
         <div class="prov-panel" data-panel="gemini">
-          <label>مفتاح API
+          <label>مفتاح <bdi>API</bdi>
             <span class="key-row"><input id="cfgGemKey" type="password" dir="ltr" autocomplete="off"><button type="button" class="pill small" data-clear-key="gemini">مسح</button></span>
           </label>
           <label>النموذج (اختر من القائمة أو اكتب الاسم)
             <input id="cfgGemModel" type="text" dir="ltr" list="gemModels">
           </label>
           <datalist id="gemModels"></datalist>
-          <div class="verify"><button type="button" class="pill small blue" data-verify="gemini">تحقق</button><span class="vres" id="gemResult" role="status"></span></div>
+          <div class="verify"><button type="button" class="pill small blue" data-verify="gemini">فحص الاتصال</button><span class="vres" id="gemResult" role="status"></span></div>
         </div>
 
         <div class="prov-panel" data-panel="openai">
           <label>رابط النقطة الطرفية
             <input id="cfgOaUrl" type="text" dir="ltr" placeholder="https://api.openai.com/v1">
           </label>
-          <label>مفتاح API (اختياري للخوادم المحلية)
+          <label>مفتاح <bdi>API</bdi> (اختياري للخوادم المحلية)
             <span class="key-row"><input id="cfgOaKey" type="password" dir="ltr" autocomplete="off"><button type="button" class="pill small" data-clear-key="openai">مسح</button></span>
           </label>
           <label>النموذج
             <input id="cfgOaModel" type="text" dir="ltr" list="oaModels" placeholder="gpt-5-mini">
           </label>
           <datalist id="oaModels"></datalist>
-          <div class="verify"><button type="button" class="pill small blue" data-verify="openai">تحقق</button><span class="vres" id="oaResult" role="status"></span></div>
+          <div class="verify"><button type="button" class="pill small blue" data-verify="openai">فحص الاتصال</button><span class="vres" id="oaResult" role="status"></span></div>
         </div>
 
         <div class="grid3">
           <label>الحرارة <input id="cfgTemp" type="number" dir="ltr" min="0.05" max="2" step="0.05"></label>
-          <label>top_p <input id="cfgTopP" type="number" dir="ltr" min="0.05" max="1" step="0.05"></label>
+          <label>احتمالية التوليد (<bdi>top_p</bdi>) <input id="cfgTopP" type="number" dir="ltr" min="0.05" max="1" step="0.05"></label>
           <label>طول ضلع المرجع <input id="cfgSide" type="number" dir="ltr" min="256" max="2048" step="64"></label>
         </div>
       </fieldset>
       <fieldset>
-        <legend>مجموعات LoRA للفيديو</legend>
+        <legend>مجموعات <bdi>LoRA</bdi> للفيديو</legend>
         <div id="cfgLoras"></div>
       </fieldset>
       <fieldset>
         <legend>اتصال المحرك</legend>
-        <label>عنوان ComfyUI المحلي <input id="cfgUrl" type="text" dir="ltr"></label>
+        <label>عنوان <bdi>ComfyUI</bdi> المحلي <input id="cfgUrl" type="text" dir="ltr"></label>
       </fieldset>
     </div>
     <div class="dialog-actions">
@@ -406,7 +406,7 @@
         <label>رابط <bdi>HTTPS</bdi> مباشر أو صيغة <bdi>owner/repo :: file.safetensors</bdi>
           <input id="dlUrl" type="text" dir="ltr" placeholder="https://huggingface.co/.../model.safetensors">
         </label>
-        <label>مفتاح Civitai (اختياري، يُرسل في ترويسة التفويض ولا يظهر في الرابط)
+        <label>مفتاح <bdi>Civitai</bdi> (اختياري؛ يُرسل في ترويسة التفويض ولا يظهر في الرابط)
           <input id="dlKey" type="password" dir="ltr" autocomplete="off">
         </label>
         <div class="verify">

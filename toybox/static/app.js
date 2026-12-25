@@ -86,6 +86,12 @@ const fmtImages = (n) => fmtArabicPlural(n, {
   few: "صور", many: "صورةً", other: "صورة",
 });
 
+const fmtModels = (n) => fmtArabicPlural(n, {
+  zero: "لا توجد نماذج", one: "نموذج واحد",
+  two: { nominative: "نموذجان", oblique: "نموذجين" },
+  few: "نماذج", many: "نموذجًا", other: "نموذج",
+});
+
 function fmtEta(sec) {
   if (sec == null) return "";
   if (sec < 6) return "يوشك أن يكتمل";
@@ -170,7 +176,7 @@ const folderOf = a => (a.folder && state.folders.some(f => f.id === a.folder) ? 
 
 function renderCrumbs() {
   const cur = state.folders.find(f => f.id === state.folder);
-  $("#crumbs").innerHTML = `<span class="crumb ${cur ? "" : "cur"}" data-crumb="root" title="اسحب أي عنصر إلى هنا لإخراجه من المجلد">كل الوسائط</span>` +
+  $("#crumbs").innerHTML = `<span class="crumb ${cur ? "" : "cur"}" data-crumb="root" title="اسحب العناصر إلى هنا لإخراجها من المجلد">كل الوسائط</span>` +
     (cur ? ` <span>‹</span> <span class="crumb cur">${esc(cur.name)}</span>` : "");
 }
 
@@ -196,7 +202,7 @@ function renderLibrary() {
     const slot = (state.top === "video" && state.mode === "frames")
       ? (a.id === state.first ? "بداية" : a.id === state.last ? "نهاية" : "")
       : "";
-    const extra = a.kind === "video" ? ` · <bdi>${a.duration}s</bdi>${a.has_audio ? " · بصوت" : ""}` : "";
+    const extra = a.kind === "video" ? ` · ${fmtSeconds(a.duration)}${a.has_audio ? " · بصوت" : ""}` : "";
     return `<div class="card ${inTray || slot ? "in-tray" : ""}" data-id="${esc(a.id)}" draggable="true">
       <span class="kind ${a.kind}">${KIND_LABEL[a.kind]}</span>${slot ? `<span class="badge-on">${slot}</span>` : ""}
       <div class="thumb">${thumbHtml(a)}</div>
@@ -286,8 +292,9 @@ function addToTray(id) {
     return toast("يقبل هذا القسم الصور فقط", true);
   }
   const limits = { image: 9, video: 3, audio: 3 };
+  const limitLabels = { image: "9 صور", video: "3 مقاطع فيديو", audio: "3 ملفات صوتية" };
   if (state.tray.filter(t => assetById(t.id)?.kind === item.kind && !t.extend).length >= limits[item.kind]) {
-    return toast(`الحد الأقصى لهذا النوع ${limits[item.kind]}`, true);
+    return toast(`الحد الأقصى لهذا النوع ${limitLabels[item.kind]}`, true);
   }
   state.tray.push({ id, use_audio: true, extend: false });
   renderTray();
@@ -790,7 +797,7 @@ function renderJobs() {
         <button type="button" class="pill small" data-act="reuse">تحميل الإعدادات</button>
         <button type="button" class="pill small" data-act="copy">نسخ الوصف</button>
         ${isDoneImg ? `<button type="button" class="pill small" data-act="useref">اعتماد مرجعًا</button>` : ""}
-        ${isDoneImg ? `<button type="button" class="pill small" data-act="upscale">رفع الدقة ×2</button>` : ""}
+        ${isDoneImg ? `<button type="button" class="pill small" data-act="upscale">رفع الدقة <bdi>×2</bdi></button>` : ""}
         ${isDoneImg ? `<button type="button" class="pill small blue" data-act="tovideo">تحويل إلى فيديو</button>` : ""}
         ${j.status === "done" ? `<button type="button" class="pill small mint" data-act="tolib">إضافة إلى المكتبة</button>` : ""}
         <button type="button" class="pill small" data-act="del">حذف</button>
@@ -860,7 +867,7 @@ function reuseJob(job) {
   if (job.aspect) state.aspect = job.aspect;
   if (job.resolution) state.resolution = job.resolution;
   if (job.intensity) state.intensity = job.intensity;
-  if (job.seconds) { $("#seconds").value = job.seconds; $("#secondsVal").textContent = job.seconds; }
+  if (job.seconds) { $("#seconds").value = job.seconds; $("#secondsVal").textContent = fmtSeconds(job.seconds); }
   $("#skill").value = job.skill || "";
   $("#seed").value = job.seed > 0 ? job.seed : "";
   syncSegs();
@@ -924,7 +931,7 @@ function runCard(r) {
   const segs = (plan.segments || []).map((s, i) => {
     const st = (r.segments || [])[i]?.status || "waiting";
     const lines = (s.dialogue || []).filter(d => d.line).map(d => `<div class="line">${esc(d.who)}: «${esc(d.line)}»</div>`).join("");
-    return `<div class="aseg"><div><div class="sno">المقطع ${i + 1}</div><div><bdi>${s.seconds}s</bdi></div><span class="sst ${st}">${SEG_STATUS[st] || st}</span></div>
+    return `<div class="aseg"><div><div class="sno">المقطع ${i + 1}</div><div>${fmtSeconds(s.seconds)}</div><span class="sst ${st}">${SEG_STATUS[st] || st}</span></div>
       <div>${esc(s.action)}${lines}<div class="hint">النهاية: ${esc(s.end_state)}</div></div></div>`;
   }).join("");
   const fin = r.final?.full_video ? safeOutUrl(r.final.full_video) : (r.final?.video ? viewUrl(r.final.video) : "");
@@ -1113,7 +1120,7 @@ async function checkRewriter() {
   sw.disabled = !ok;
   $("#btnRewrite").disabled = !ok;
   sw.closest("label").title = ok ? "" : imageLocal
-    ? "تحسين وصف الصور يحتاج إلى Gemini أو OpenAI"
+    ? "يتطلب تحسين وصف الصور Gemini أو OpenAI"
     : "نموذج التحسين المحلي غير مثبّت؛ اختر Gemini أو OpenAI في الإعدادات";
   const name = { local: "محلي", gemini: "Gemini", openai: "OpenAI" }[rw.provider || "local"];
   sw.closest("label").lastChild.textContent = ` تحسين الوصف تلقائيًا (${name})`;
@@ -1196,7 +1203,7 @@ async function verifyProvider(p) {
   try {
     const r = await api("api/rewriter/test", { provider: p, conf: providerForm(p) });
     out.className = "vres ok";
-    out.textContent = `متصل (${fmtSeconds((r.ms / 1000).toFixed(1))})` + (r.models.length ? ` · ${r.models.length} نموذج متاح` : "");
+    out.textContent = `متصل (${fmtSeconds((r.ms / 1000).toFixed(1))})` + (r.models.length ? ` · ${fmtModels(r.models.length)}` : "");
     if (r.models.length) setDatalist(p === "gemini" ? "#gemModels" : "#oaModels", (p === "gemini" ? GEMINI_DEFAULTS : []).concat(r.models));
   } catch (e) {
     out.className = "vres bad";
@@ -1466,13 +1473,13 @@ function bind() {
     }
   });
 
-  $("#seconds").addEventListener("input", e => { $("#secondsVal").textContent = e.target.value; markStale(); });
+  $("#seconds").addEventListener("input", e => { $("#secondsVal").textContent = fmtSeconds(e.target.value); markStale(); });
   $("#skill").addEventListener("change", markStale);
   $("#fastMode").addEventListener("change", e => { $("#fastHint").textContent = e.target.checked ? "8 خطوات" : "12 خطوةً"; });
   $("#btnRewrite").addEventListener("click", () => doRewrite().catch(e => toast(e.message, true)));
   $("#btnGenerate").addEventListener("click", doGenerate);
   $("#btnAgent").addEventListener("click", () => startAgent().catch(e => toast(e.message, true)));
-  $("#agentSeconds").addEventListener("input", e => { $("#agentSecondsVal").textContent = e.target.value; });
+  $("#agentSeconds").addEventListener("input", e => { $("#agentSecondsVal").textContent = fmtSeconds(e.target.value); });
 
   $("#agentPanel").addEventListener("click", e => {
     const run = e.target.closest(".run")?.dataset.id;

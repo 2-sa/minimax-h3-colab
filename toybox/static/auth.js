@@ -32,7 +32,7 @@ form.addEventListener("submit", async (e) => {
     errEl.textContent = err.message;
     errEl.hidden = false;
     submitBtn.disabled = false;
-    submitBtn.textContent = "دخول";
+    submitBtn.textContent = "تسجيل الدخول";
     input.select();
   }
 });
