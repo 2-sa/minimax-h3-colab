@@ -977,6 +977,21 @@ function populateFluxControls() {
   $("#dlType").innerHTML = (state.config.model_types || []).map(t => `<option value="${esc(t.id)}">${esc(t.title)}</option>`).join("");
 }
 
+const FLUX_PRESETS = {
+  "سريع": { steps: 6, cfg: 1.0, guidance: 1.0, sampler: "euler", scheduler: "simple" },
+  "متوازن": { steps: 8, cfg: 1.0, guidance: 1.0, sampler: "euler", scheduler: "simple" },
+  "جودة عالية": { steps: 28, cfg: 4.5, guidance: 1.0, sampler: "euler", scheduler: "beta" },
+};
+
+function applyFluxPreset(mode) {
+  const p = FLUX_PRESETS[mode] || FLUX_PRESETS["سريع"];
+  $("#fluxSteps").value = p.steps;
+  $("#fluxCfg").value = p.cfg;
+  $("#fluxGuidance").value = p.guidance;
+  $("#fluxSampler").value = p.sampler;
+  $("#fluxScheduler").value = p.scheduler;
+}
+
 async function loadConfig() {
   state.config = await api("api/config");
   $("#btnLogout").hidden = !state.config.auth_enabled;
@@ -986,6 +1001,7 @@ async function loadConfig() {
     state.config.aspects.map(a => `<button type="button" data-v="${esc(a)}"><bdi>${esc(a)}</bdi></button>`).join("");
   $("#imgSizeSeg").innerHTML = (state.config.image_sizes || []).map(v => `<button type="button" data-v="${esc(v)}"><bdi>${esc(v)}</bdi></button>`).join("");
   populateFluxControls();
+  applyFluxPreset(state.fluxQuality);
   const caps = state.config.capabilities || {};
   if (!caps.flux_klein && caps.ph3) state.imgEngine = "ph3";
   syncSegs();
@@ -1337,7 +1353,11 @@ function bind() {
   ]) {
     $(id).addEventListener("click", e => {
       const b = e.target.closest("[data-v]");
-      if (b) { state[key] = b.dataset.v; syncSegs(); }
+      if (b) {
+        state[key] = b.dataset.v;
+        if (key === "fluxQuality") applyFluxPreset(b.dataset.v);
+        syncSegs();
+      }
     });
   }
 
