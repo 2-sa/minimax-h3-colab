@@ -276,6 +276,8 @@ a.btn { text-decoration: none; }
 /* FLUX & enhance fields */
 .flux-fields { display: flex; flex-direction: column; gap: 12px; }
 .field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 800; }
+.field-label { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: start; }
+.field-label bdi { unicode-bidi: isolate; }
 .field input[type=text], .field input[type=number], .field input[type=password], .field select, .field textarea {
   background: #fff; border: 2.5px solid var(--ink); border-radius: 12px;
   padding: 7px 10px; font-weight: 700; width: 100%;

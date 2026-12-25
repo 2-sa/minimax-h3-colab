@@ -110,16 +110,13 @@
     <!-- حقول FLUX.2 Klein 9B -->
     <div id="fluxFields" class="flux-fields">
       <div id="fluxNewBox" class="grid3">
-        <label class="field">الوضعية
-          <input id="fluxPose" type="text" list="fluxPoseList" placeholder="اختر أو اكتب الوضعية">
+        <label class="field"><span class="field-label">الوضعية</span><input id="fluxPose" type="text" list="fluxPoseList" placeholder="اختر أو اكتب الوضعية">
           <datalist id="fluxPoseList"></datalist>
         </label>
-        <label class="field">الملابس
-          <input id="fluxOutfitPreset" type="text" list="fluxOutfitList" placeholder="اختر أو اكتب الملابس">
+        <label class="field"><span class="field-label">الملابس</span><input id="fluxOutfitPreset" type="text" list="fluxOutfitList" placeholder="اختر أو اكتب الملابس">
           <datalist id="fluxOutfitList"></datalist>
         </label>
-        <label class="field">المكان
-          <input id="fluxPlace" type="text" list="fluxPlaceList" placeholder="اختر أو اكتب المكان">
+        <label class="field"><span class="field-label">المكان</span><input id="fluxPlace" type="text" list="fluxPlaceList" placeholder="اختر أو اكتب المكان">
           <datalist id="fluxPlaceList"></datalist>
         </label>
       </div>
@@ -127,8 +124,7 @@
         <p class="hint">اختر صورة من المكتبة وأضفها إلى المراجع للحفاظ على الوضعية والمكان والإضاءة والأبعاد؛ تُفعَّل <bdi>LoRA</bdi> تلقائيًا بقوة <bdi>0.8</bdi>.</p>
       </div>
       <div id="fluxEditBox" hidden>
-        <label class="field">الملابس الجديدة
-          <textarea id="fluxEditOutfit" rows="2" placeholder="صف الملابس الجديدة وتفاصيلها…"></textarea>
+        <label class="field"><span class="field-label">الملابس الجديدة</span><textarea id="fluxEditOutfit" rows="2" placeholder="صف الملابس الجديدة وتفاصيلها…"></textarea>
         </label>
       </div>
       <label class="field" id="fluxDescWrap">
@@ -166,33 +162,29 @@
         <summary>إعدادات الجودة والتشريح المتقدمة</summary>
         <div class="adv-body">
           <div class="grid3">
-            <label class="field">الخطوات<input id="fluxSteps" type="number" dir="ltr" min="1" max="50" value="6"></label>
-            <label class="field">قوة الالتزام (<bdi>CFG</bdi>)<input id="fluxCfg" type="number" dir="ltr" min="0" max="12" step="0.5" value="1.0"></label>
-            <label class="field">درجة التوجيه<input id="fluxGuidance" type="number" dir="ltr" min="0.5" max="5" step="0.1" value="1.0"></label>
+            <label class="field"><span class="field-label">الخطوات</span><input id="fluxSteps" type="number" dir="ltr" min="1" max="50" value="6"></label>
+            <label class="field"><span class="field-label">قوة الالتزام (<bdi>CFG</bdi>)</span><input id="fluxCfg" type="number" dir="ltr" min="0" max="12" step="0.5" value="1.0"></label>
+            <label class="field"><span class="field-label">درجة التوجيه</span><input id="fluxGuidance" type="number" dir="ltr" min="0.5" max="5" step="0.1" value="1.0"></label>
           </div>
           <div class="grid3">
-            <label class="field">عدد الصور<input id="fluxBatch" type="number" dir="ltr" min="1" max="4" value="1"></label>
-            <label class="field">المُعيّن
-              <select id="fluxSampler" dir="ltr"><option value="euler">euler</option><option value="euler_ancestral">euler_ancestral</option><option value="dpmpp_2m">dpmpp_2m</option></select>
+            <label class="field"><span class="field-label">عدد الصور</span><input id="fluxBatch" type="number" dir="ltr" min="1" max="4" value="1"></label>
+            <label class="field"><span class="field-label">المُعيّن</span><select id="fluxSampler" dir="ltr"><option value="euler">euler</option><option value="euler_ancestral">euler_ancestral</option><option value="dpmpp_2m">dpmpp_2m</option></select>
             </label>
-            <label class="field">المجدول
-              <select id="fluxScheduler" dir="ltr"><option value="تلقائي">تلقائي</option><option value="simple" selected>simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option><option value="normal">normal</option></select>
+            <label class="field"><span class="field-label">المجدول</span><select id="fluxScheduler" dir="ltr"><option value="تلقائي">تلقائي</option><option value="simple" selected>simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option><option value="normal">normal</option></select>
             </label>
           </div>
           <div class="grid3">
-            <label class="field"><span>واقعية التفاصيل (<bdi id="fluxRealVal">0.0</bdi>)</span>
+            <label class="field"><span class="field-label">واقعية التفاصيل (<bdi id="fluxRealVal">0.0</bdi>)</span>
               <input id="fluxRealLora" type="range" min="0" max="1" step="0.1" value="0.0">
             </label>
-            <label class="field">مؤثر <bdi>LoRA</bdi> إضافي
-              <select id="fluxExtraLora"><option value="بدون">بدون</option></select>
+            <label class="field"><span class="field-label">مؤثر <bdi>LoRA</bdi> إضافي</span><select id="fluxExtraLora"><option value="بدون">بدون</option></select>
             </label>
-            <label class="field"><span>قوة المؤثر الإضافي (<bdi id="fluxExtraVal">0.0</bdi>)</span>
+            <label class="field"><span class="field-label">قوة المؤثر الإضافي (<bdi id="fluxExtraVal">0.0</bdi>)</span>
               <input id="fluxExtraStr" type="range" min="0" max="1.5" step="0.1" value="0.0">
             </label>
           </div>
           <label class="switch"><input id="fluxAutoEnhance" type="checkbox" checked><span></span> تعزيز الواقعية والتشريح تلقائيًا</label>
-          <label class="field">الوصف السلبي
-            <textarea id="fluxNeg" rows="2" dir="ltr" spellcheck="false"></textarea>
+          <label class="field"><span class="field-label">الوصف السلبي</span><textarea id="fluxNeg" rows="2" dir="ltr" spellcheck="false"></textarea>
           </label>
           <p class="hint">تلقائيًا: 6 خطوات للسريع، و8 للمتوازن، و28 خطوةً للجودة العالية.</p>
         </div>
